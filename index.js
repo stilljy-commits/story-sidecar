@@ -86,7 +86,7 @@ async function send() {
     const requested = draft.lines.filter(line => line.text.trim());
     if (!requested.length) return notice('请填写要说的话或动作。', true);
     state.pending = true;
-    notice('正在等角色回答…');
+    notice('');
     try {
         const names = [...new Set(requested.flatMap(line => line.mode === 'all' ? peopleIn(state.snapshot, draft) : line.names))];
         const snapshot = await host.read(target, names, requested.map(line => line.text.trim()).join('\n'));
@@ -233,6 +233,16 @@ function composer(draft, disabled) {
         });
         manual.append(name, button('添加', add, disabled));
         box.append(manual);
+    }
+
+    if (state.pending) {
+        const waiting = element('div', 'story-sidecar__waiting');
+        waiting.setAttribute('role', 'status');
+        const dots = element('span', 'story-sidecar__waiting-dots');
+        dots.setAttribute('aria-hidden', 'true');
+        dots.append(element('span'), element('span'), element('span'));
+        waiting.append(dots, element('span', '', '正在等角色回复'));
+        box.append(waiting);
     }
 
     const row = element('div', 'story-sidecar__input-row');
@@ -390,7 +400,7 @@ function render() {
     const contents = inspector ? [header, inspector, transcript] : [header, transcript];
 
     if (!readOnly) contents.push(composer(draft, state.pending || state.busy));
-    if (state.status || state.busy) {
+    if (!state.pending && (state.status || state.busy)) {
         const status = element('p', `story-sidecar__status${state.error ? ' story-sidecar__status--error' : ''}`,
             state.status || '正文生成中。');
         status.setAttribute('role', 'status');
