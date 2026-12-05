@@ -5,7 +5,8 @@ const typography = [
     { key: 'speaker', label: '人物姓名', color: '#353844' },
     { key: 'text', label: '对话与界面文字', color: '#171717' },
 ];
-const layout = { min: 45, max: 95, initial: 80 };
+const layout = { min: 35, max: 95, initial: 40 };
+const appearanceVersion = 2;
 const fontSize = { min: 10, max: 28, initial: 14 };
 const defaultBackground = '#ededed';
 const isColor = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
@@ -18,7 +19,8 @@ export function createAppearance(root) {
         saved = null;
     }
     const numberIn = (value, min, max, fallback) => Number.isInteger(value) && value >= min && value <= max ? value : fallback;
-    const height = numberIn(saved?.height, layout.min, layout.max, layout.initial);
+    const previousHeight = saved?.version !== appearanceVersion && saved?.height === 80 ? undefined : saved?.height;
+    const height = numberIn(previousHeight, layout.min, layout.max, layout.initial);
     const dialog = document.createElement('dialog');
     dialog.className = 'story-sidecar__settings';
     dialog.setAttribute('aria-labelledby', 'story-sidecar-settings-title');
@@ -97,6 +99,7 @@ export function createAppearance(root) {
         const value = Object.fromEntries(rows.map(({ key, sizeInput, colorInput }) => [
             key, { size: sizeInput.valueAsNumber, color: colorInput.value },
         ]));
+        value.version = appearanceVersion;
         value.height = slider.valueAsNumber;
         value.background = background.value;
         try {

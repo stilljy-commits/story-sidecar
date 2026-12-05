@@ -94,12 +94,15 @@ async function showRound(reveal, turns) {
         reveal.actionOnly = Boolean(turn.action && turn.text);
         render();
         if (reveal.actionOnly) {
-            await wait(turn.role === 'user' ? 160 : 260);
+            await wait(turn.role === 'user' ? 300 : Math.min(1000, 460 + turn.action.length * 4));
             if (!isCurrent()) return;
             reveal.actionOnly = false;
             render();
         }
-        if (index + 1 < turns.length) await wait(turn.role === 'user' ? 210 : 400);
+        if (index + 1 < turns.length) {
+            const spoken = turn.text || turn.action || '';
+            await wait(turn.role === 'user' ? 360 : Math.min(1500, 720 + spoken.length * 6));
+        }
     }
 }
 
