@@ -77,11 +77,23 @@ export function anchorAt(chat, floor) {
     return `${floor}:${candidate}:${signature}`;
 }
 
+function recentNarrative(chat, floor) {
+    const recent = [];
+    for (let i = Math.min(floor, chat.length - 1); i >= 0 && recent.length < recentLimit; i--) {
+        const row = chat[i];
+        if (!row || row.is_system) continue;
+        const text = storyText(row.mes);
+        if (text) recent.push({ floor: i, speaker: row.name || (row.is_user ? '玩家' : '旁白'), text });
+    }
+    return recent.reverse();
+}
+
+function trimNarrative(recent) {
+    return recent.map(row => ({ ...row, text: crop(row.text, 1100) }));
+}
+
 export function recentStory(chat, floor) {
-    return chat.slice(0, floor + 1).map((row, i) => ({
-        floor: i, speaker: row.name || (row.is_user ? '玩家' : '旁白'),
-        text: row.is_system ? '' : storyText(row.mes),
-    })).filter(row => row.text).slice(-recentLimit).map(row => ({ ...row, text: crop(row.text, 1100) }));
+    return trimNarrative(recentNarrative(chat, floor));
 }
 
 export function pickWorldbookEntries(entries, { targets = [], story, query }) {
@@ -108,6 +120,13 @@ export function pickWorldbookEntries(entries, { targets = [], story, query }) {
     }
     return scored.sort((a, b) => b.score - a.score).slice(0, 6);
 }
+
+const npcRoles = '店员|服务员|前台|保安|门卫|司机|护士|医生|路人|摊主|摊贩|收银员|售票员|乘务员|志愿者';
+const npcInScene = new RegExp(
+    `(?:^|[。！？；\\n，、][”’」』]?)\\s*(?:一名|一个|一位|那位|这位|那个|这个)?((?:男|女)?(?:${npcRoles}))`
+    + '(?:[：:]\\s*[“「『]|(?:也|便|就|又|赶紧|轻轻|连忙|正|正在)?(?:说|问|回答|开口|走[来到过近]|递[过来给]|点头|摇头|抬手|迎[上过]|喊|拦住|看向|转身))',
+    'gu',
+);
 
 export function scenePeople(card, latest, stat, delta, userName) {
     const sections = ['当前在场互动女性', '当前在场互动男性', '当前在场人物', '在场人物'];
@@ -139,6 +158,13 @@ export function scenePeople(card, latest, stat, delta, userName) {
     if (!people.size && /^[\p{L}· .'-]{2,12}$/u.test(name ?? '') && (card.description || card.personality)) {
         add(name, null, '当前角色卡', false);
     }
+    const npcSource = '本楼正文中的互动人物';
+    for (const [, role] of latest.matchAll(npcInScene)) {
+        const plain = role.replace(/^[男女]/, '');
+        if (role !== plain && people.get(plain)?.source === npcSource) people.delete(plain);
+        if (role === plain && (people.has(`男${plain}`) || people.has(`女${plain}`))) continue;
+        add(role, null, npcSource, false);
+    }
     return Array.from(people.values());
 }
 
@@ -165,6 +191,54 @@ function genderInText(text) {
     return genderOf({ gender: label?.[1] });
 }
 
+function rosterGenders(entries, names) {
+    const matches = new Map();
+    for (const entry of entries) {
+        if (entry.enabled === false || entry.disable || !entry.content) continue;
+        const title = String(entry.name || entry.comment || '').trim();
+        if (!names.has(title)) continue;
+        const gender = genderInText(entry.content);
+        if (!gender) continue;
+        if (!matches.has(title)) matches.set(title, gender);
+        else if (matches.get(title) !== gender) matches.set(title, '');
+    }
+    return matches;
+}
+
+function genderFromStory(story, chat, name) {
+    if (!name) return '';
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const continuation = new RegExp(`(?:^|[\\n。！？])\\s*${escaped}[^。！？“”「」\\n]{2,70}[。！？]\\s*([他她])(?=[^们吧吗。，！？])`, 'gu');
+    const genders = new Set();
+    for (const row of story) {
+        if (chat[row.floor]?.is_user) continue;
+        for (const match of row.text.matchAll(continuation)) genders.add(match[1] === '他' ? 'male' : 'female');
+    }
+    return genders.size > 1 ? null : [...genders][0] ?? '';
+}
+
+function genderFromTitle(name) {
+    const role = name.match(npcRoleGender)?.[1];
+    if (role) return genderOf({ 性别: role });
+    if (/(?:女士|小姐|学姐|学妹|太太)$/.test(name)) return 'female';
+    if (/(?:先生|学长|学弟)$/.test(name)) return 'male';
+    return '';
+}
+
+const npcRoleGender = new RegExp(`^([男女])(?:${npcRoles})$`, 'u');
+
+function fallbackGender(story, chat, name) {
+    if (!name) return '';
+    const inStory = genderFromStory(story, chat, name);
+    if (inStory === null) return '';
+    const title = genderFromTitle(name);
+    if (title || inStory) return title || inStory;
+    if (!/^\p{Script=Han}{2,4}$/u.test(name)) return '';
+    if (/[娜婷妮莉琳薇娟娴媛妍婧婉姗颖菲茜璐瑶]$/.test(name)) return 'female';
+    if (/[浩杰斌勇凯强刚磊霆毅雄豪伟峰]$/.test(name)) return 'male';
+    return '';
+}
+
 function sceneGender(stat, person, name) {
     if (!name) return '';
     return genderOf(person?.record)
@@ -185,19 +259,26 @@ export function storyScene(raw, stat) {
 }
 
 export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries, targets = [], query, notices = [], userName }) {
-    const story = recentStory(chat, floor);
+    const recent = recentNarrative(chat, floor);
+    const story = trimNarrative(recent);
     const raw = chat[floor]?.mes;
-    const people = scenePeople(card, storyText(raw), stat, delta, userName);
+    const latest = recent.at(-1)?.floor === floor ? recent.at(-1).text : storyText(raw);
+    const people = scenePeople(card, latest, stat, delta, userName);
     const lore = pickWorldbookEntries(entries, { targets, story, query });
     const format = (title, value) => ({ title, value: value || '' });
     const scene = storyScene(raw, stat);
-    const names = [...new Set([...targets, ...people.map(person => person.name)])].slice(0, 16);
-    const avatarGenders = Object.fromEntries([...new Set([...targets, ...people.map(person => person.name)])].map(name => [
+    const knownNames = [...new Set([...targets, ...people.map(person => person.name)])];
+    const names = knownNames.slice(0, 16);
+    const profileGenders = rosterGenders(entries, new Set([...knownNames, userName]));
+    const avatarGenders = Object.fromEntries(knownNames.map(name => [
         name, sceneGender(stat, people.find(person => person.name === name), name)
-            || (name === card?.name ? genderInText(card.description) : ''),
+            || profileGenders.get(name)
+            || (name === card?.name ? genderInText(card.description) : '')
+            || fallbackGender(recent, chat, name),
     ]));
     const playerGender = sceneGender(stat, null, userName)
-        || genderOf(stat?.主角) || genderOf(stat?.玩家) || genderOf(stat?.user) || genderInText(persona);
+        || genderOf(stat?.主角) || genderOf(stat?.玩家) || genderOf(stat?.user) || genderInText(persona)
+        || profileGenders.get(userName) || fallbackGender(recent, chat, userName);
     const sections = [
         format(`角色卡 · ${card?.name || '当前卡'}`, crop(cleanNarrative([card?.description, card?.personality, card?.scenario].filter(Boolean).join('\n')), 2400)),
         format('玩家设定', crop(cleanNarrative(persona), 800)),

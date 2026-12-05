@@ -1,12 +1,14 @@
 const storageKey = 'story_sidecar_appearance_v1';
 const typography = [
-    { key: 'excerpt', label: '前文摘录', size: 16, color: '#25262a' },
-    { key: 'action', label: '动作描写', size: 15, color: '#3f4249' },
-    { key: 'speaker', label: '人物姓名', size: 14, color: '#353844' },
-    { key: 'text', label: '对话与界面文字', size: 16, color: '#171717' },
+    { key: 'excerpt', label: '前文摘录', color: '#25262a' },
+    { key: 'action', label: '动作描写', color: '#3f4249' },
+    { key: 'speaker', label: '人物姓名', color: '#353844' },
+    { key: 'text', label: '对话与界面文字', color: '#171717' },
 ];
 const layout = { min: 45, max: 95, initial: 80 };
-const fontSize = { min: 10, max: 28 };
+const fontSize = { min: 10, max: 28, initial: 14 };
+const defaultBackground = '#ededed';
+const isColor = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
 
 export function createAppearance(root) {
     let saved;
@@ -28,7 +30,7 @@ export function createAppearance(root) {
     const fields = document.createElement('div');
     fields.className = 'story-sidecar__settings-fields';
 
-    const rows = typography.map(({ key, label, size, color }) => {
+    const rows = typography.map(({ key, label, color }) => {
         const row = document.createElement('div');
         row.className = 'story-sidecar__setting-row';
         const name = document.createElement('span');
@@ -39,20 +41,31 @@ export function createAppearance(root) {
         sizeInput.max = String(fontSize.max);
         sizeInput.step = '1';
         sizeInput.required = true;
-        sizeInput.defaultValue = String(size);
-        sizeInput.value = String(numberIn(saved?.[key]?.size, fontSize.min, fontSize.max, size));
+        sizeInput.defaultValue = String(fontSize.initial);
+        sizeInput.value = String(numberIn(saved?.[key]?.size, fontSize.min, fontSize.max, fontSize.initial));
         sizeInput.setAttribute('aria-label', `${label}字号（像素）`);
         const sizeField = document.createElement('label');
         sizeField.append(sizeInput, ' px');
         const colorInput = document.createElement('input');
         colorInput.type = 'color';
         colorInput.defaultValue = color;
-        colorInput.value = /^#[\da-f]{6}$/i.test(saved?.[key]?.color ?? '') ? saved[key].color : color;
+        colorInput.value = isColor(saved?.[key]?.color) ? saved[key].color : color;
         colorInput.setAttribute('aria-label', `${label}颜色`);
         row.append(name, sizeField, colorInput);
         fields.append(row);
         return { key, sizeInput, colorInput };
     });
+
+    const backgroundRow = document.createElement('label');
+    backgroundRow.className = 'story-sidecar__setting-row story-sidecar__setting-background';
+    const backgroundLabel = document.createElement('span');
+    backgroundLabel.textContent = '聊天背景颜色';
+    const background = document.createElement('input');
+    background.type = 'color';
+    background.defaultValue = defaultBackground;
+    background.value = isColor(saved?.background) ? saved.background : defaultBackground;
+    backgroundRow.append(backgroundLabel, background);
+    fields.append(backgroundRow);
 
     const heightRow = document.createElement('label');
     heightRow.className = 'story-sidecar__setting-height';
@@ -72,6 +85,7 @@ export function createAppearance(root) {
     function apply() {
         percentage.textContent = `${slider.value}%`;
         root.style.setProperty('--sidecar-height', `${slider.value}dvh`);
+        root.style.setProperty('--sidecar-chat', background.value);
         for (const { key, sizeInput, colorInput } of rows) {
             if (sizeInput.validity.valid) root.style.setProperty(`--sidecar-${key}-size`, `${sizeInput.value}px`);
             root.style.setProperty(`--sidecar-${key}-color`, colorInput.value);
@@ -84,6 +98,7 @@ export function createAppearance(root) {
             key, { size: sizeInput.valueAsNumber, color: colorInput.value },
         ]));
         value.height = slider.valueAsNumber;
+        value.background = background.value;
         try {
             window.localStorage.setItem(storageKey, JSON.stringify(value));
         } catch {

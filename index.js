@@ -4,7 +4,7 @@ import { createAppearance } from './appearance.js';
 
 const host = createHost(window);
 const drafts = new Map();
-const state = { target: null, pending: false, busy: false, snapshot: null, showContext: false, status: '', error: false };
+const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, showContext: false, status: '', error: false };
 const root = document.createElement('section');
 root.className = 'story-sidecar';
 root.setAttribute('aria-label', '楼内对话');
@@ -47,6 +47,10 @@ function currentRecord() {
     return host.threads()[state.target?.key] ?? { turns: [] };
 }
 
+function setGender(node, gender) {
+    if (gender === 'male' || gender === 'female') node.dataset.gender = gender;
+}
+
 function notice(text, error = false) {
     state.status = text;
     state.error = error;
@@ -69,13 +73,33 @@ async function inspect() {
     if (!target || !host.same(target)) return;
     const draft = currentDraft();
     try {
-        const names = [...new Set(draft.lines.flatMap(line => line.names))];
+        const speakers = currentRecord().turns.filter(turn => turn.role !== 'user').map(turn => turn.speaker);
+        const names = [...new Set([...draft.manual, ...draft.lines.flatMap(line => line.names), ...speakers])];
         const snapshot = await host.read(target, names, draft.lines.map(line => line.text).join('\n'));
         if (state.target !== target || !host.same(target) || state.pending) return;
         state.snapshot = snapshot;
         render();
     } catch (error) {
         if (state.target === target) notice(error.message, true);
+    }
+}
+
+async function showRound(reveal, turns) {
+    const isCurrent = () => state.target === reveal.target && host.same(reveal.target);
+    const wait = ms => new Promise(resolve => window.setTimeout(resolve, ms));
+    reveal.playing = true;
+    for (const [index, turn] of turns.entries()) {
+        if (!isCurrent()) return;
+        reveal.count++;
+        reveal.actionOnly = Boolean(turn.action && turn.text);
+        render();
+        if (reveal.actionOnly) {
+            await wait(turn.role === 'user' ? 160 : 260);
+            if (!isCurrent()) return;
+            reveal.actionOnly = false;
+            render();
+        }
+        if (index + 1 < turns.length) await wait(turn.role === 'user' ? 210 : 400);
     }
 }
 
@@ -104,6 +128,8 @@ async function send() {
         const answer = await host.generate(dialoguePrompts(snapshot, present, currentRecord().turns, lines), tokens);
         const turns = parseRound(answer, present, lines);
         if (!host.same(target) || latestFloor(host.chat()) !== target.floor) throw new Error('楼层已变化。草稿保留在原楼。');
+        const reveal = { target, count: currentRecord().turns.length, actionOnly: false, playing: false };
+        state.reveal = reveal;
         await host.update(target, record => ({
             ...record, turns: [...record.turns, ...turns.map(turn => ({
                 ...turn, round: record.turns.length,
@@ -113,6 +139,7 @@ async function send() {
         draft.lines = [{ ...draft.lines[draft.active], text: '' }];
         draft.active = 0;
         draft.showManual = false;
+        await showRound(reveal, turns);
         if (state.target === target) state.status = '已保存，续写时自动带入。';
     } catch (error) {
         if (state.target === target) {
@@ -120,6 +147,7 @@ async function send() {
             state.error = true;
         }
     } finally {
+        state.reveal = null;
         state.pending = false;
         refresh();
     }
@@ -197,12 +225,14 @@ function composer(draft, disabled) {
     for (const [index, name] of people.entries()) {
         const short = abbreviations[index];
         const label = abbreviations.indexOf(short) === abbreviations.lastIndexOf(short) ? short : name;
-        targets.append(targetButton(label, name, line.mode === 'selected' && line.names.includes(name), () => {
+        const chip = targetButton(label, name, line.mode === 'selected' && line.names.includes(name), () => {
             const selected = line.mode === 'selected' ? line.names : [];
             line.names = selected.includes(name) ? selected.filter(item => item !== name) : [...selected, name];
             line.mode = line.names.length ? 'selected' : 'none';
             render();
-        }));
+        });
+        setGender(chip, state.snapshot?.avatarGenders?.[name]);
+        targets.append(chip);
     }
     targets.append(targetButton('指定…', '手动指定人物', draft.showManual, () => {
         draft.showManual = !draft.showManual;
@@ -225,6 +255,7 @@ function composer(draft, disabled) {
             line.mode = 'selected';
             draft.showManual = false;
             render();
+            void inspect();
         };
         name.addEventListener('keydown', event => {
             if (event.key !== 'Enter' || event.isComposing) return;
@@ -233,16 +264,6 @@ function composer(draft, disabled) {
         });
         manual.append(name, button('添加', add, disabled));
         box.append(manual);
-    }
-
-    if (state.pending) {
-        const waiting = element('div', 'story-sidecar__waiting');
-        waiting.setAttribute('role', 'status');
-        const dots = element('span', 'story-sidecar__waiting-dots');
-        dots.setAttribute('aria-hidden', 'true');
-        dots.append(element('span'), element('span'), element('span'));
-        waiting.append(dots, element('span', '', '正在等角色回复'));
-        box.append(waiting);
     }
 
     const row = element('div', 'story-sidecar__input-row');
@@ -341,6 +362,9 @@ function render() {
     const saved = currentRecord();
     const last = latestFloor(host.chat());
     const readOnly = target.floor !== last;
+    const reveal = state.reveal?.target === target ? state.reveal : null;
+    const turns = reveal ? saved.turns.slice(0, reveal.count) : saved.turns;
+    const waiting = !readOnly && state.pending && !reveal?.playing;
     const oldTranscript = panelBody.querySelector('.story-sidecar__transcript');
     const transcriptScroll = oldTranscript?.scrollTop ?? 0;
     const inspectorScroll = panelBody.querySelector('.story-sidecar__inspector')?.scrollTop ?? 0;
@@ -372,7 +396,7 @@ function render() {
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');
     transcript.dataset.anchor = JSON.stringify([target.id, target.key]);
-    transcript.dataset.count = String(saved.turns.length);
+    transcript.dataset.progress = `${turns.length}:${Boolean(reveal?.actionOnly)}:${waiting}`;
     const excerpt = host.excerptAt(target.floor);
     if (excerpt.length) {
         const ending = element('aside', 'story-sidecar__excerpt');
@@ -381,21 +405,32 @@ function render() {
         for (const text of excerpt) ending.append(element('p', '', text));
         transcript.append(ending);
     }
-    for (const turn of saved.turns) {
+    for (const [index, turn] of turns.entries()) {
         const own = turn.role === 'user';
         const line = element('div', `story-sidecar__line story-sidecar__line--${own ? 'user' : 'assistant'}`);
         const label = own ? audienceLabel(turn.audience) || turn.speaker : turn.speaker;
         const avatar = element('span', 'story-sidecar__avatar', own ? '我' : Array.from(label || '角')[0]);
         const gender = (own ? state.snapshot?.playerGender : state.snapshot?.avatarGenders?.[label]) || turn.gender;
-        if (gender === 'male' || gender === 'female') avatar.classList.add(`story-sidecar__avatar--${gender}`);
+        setGender(avatar, gender);
         avatar.setAttribute('aria-hidden', 'true');
         line.append(avatar);
         line.append(element('span', 'story-sidecar__speaker', own ? `我${label ? ` · ${label}` : ''}` : label));
         if (turn.action) line.append(element('p', 'story-sidecar__action', turn.action));
-        if (turn.text) line.append(element('div', 'story-sidecar__bubble story-sidecar__text', turn.text));
+        if (turn.text && !(reveal?.actionOnly && index === turns.length - 1)) {
+            line.append(element('div', 'story-sidecar__bubble story-sidecar__text', turn.text));
+        }
         transcript.append(line);
     }
-    if (!excerpt.length && !saved.turns.length) transcript.append(element('p', 'story-sidecar__empty', '这里还没有现场对话。'));
+    if (waiting) {
+        const dots = element('div', 'story-sidecar__waiting');
+        dots.setAttribute('role', 'status');
+        dots.setAttribute('aria-label', '正在等角色回复');
+        dots.append(element('span'), element('span'), element('span'));
+        for (const dot of dots.children) dot.setAttribute('aria-hidden', 'true');
+        transcript.append(dots);
+    } else if (!excerpt.length && !turns.length) {
+        transcript.append(element('p', 'story-sidecar__empty', '这里还没有现场对话。'));
+    }
     const inspector = state.showContext ? renderContext() : null;
     const contents = inspector ? [header, inspector, transcript] : [header, transcript];
 
@@ -408,7 +443,7 @@ function render() {
     }
     panelBody.replaceChildren(...contents);
     if (oldTranscript?.dataset.anchor === transcript.dataset.anchor) {
-        transcript.scrollTop = oldTranscript.dataset.count === transcript.dataset.count ? transcriptScroll : transcript.scrollHeight;
+        transcript.scrollTop = oldTranscript.dataset.progress === transcript.dataset.progress ? transcriptScroll : transcript.scrollHeight;
     }
     if (inspector) inspector.scrollTop = inspectorScroll;
     const targets = panelBody.querySelector('.story-sidecar__targets');
