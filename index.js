@@ -1,4 +1,4 @@
-import { audienceLabel, dialoguePrompts, latestFloor, parseRound, splitSpokenAction } from './core.js';
+import { audienceLabel, dialoguePrompts, latestFloor, parseRound, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
 
@@ -11,7 +11,7 @@ root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
-const appearance = createAppearance(root);
+const { dialog: appearance, defaultStyle } = createAppearance(root);
 let queued = false;
 let bound = false;
 let observedChat = null;
@@ -39,8 +39,8 @@ function currentDraft() {
     return drafts.get(scope);
 }
 
-function newLine(style = 'light') {
-    return { mode: 'none', names: [], style, text: '' };
+function newLine() {
+    return { mode: 'none', names: [], style: defaultStyle(), text: '' };
 }
 
 function currentRecord() {
@@ -68,27 +68,49 @@ function open(floor) {
     if (state.target) void inspect();
 }
 
-async function inspect(manual = false) {
+async function inspect(kind = 'auto') {
     const target = state.target;
-    if (!target || !host.same(target) || state.pending) return;
-    const inspection = { target };
+    if (!target || !host.same(target) || state.pending || state.busy || state.inspection?.target === target) return;
+    const inspection = { target, kind };
     state.inspection = inspection;
     const draft = currentDraft();
     const isCurrent = () => state.inspection === inspection && state.target === target && !state.pending;
-    if (manual) notice('');
+    if (kind === 'local') notice('正在读取本楼场景和人物…');
+    else if (kind === 'ai') notice('正在从本楼正文识别人物…');
     else render();
     try {
+        const reused = kind === 'ai' && Array.isArray(currentRecord().aiPeople);
+        if (kind === 'ai' && !reused) {
+            const scene = host.recognitionScene(target);
+            const answer = await host.generate(sceneCastPrompts(scene), 1050);
+            if (!isCurrent() || !host.same(target)) return;
+            const aiPeople = parseSceneCast(answer, scene);
+            await host.update(target, record => ({ ...record, aiPeople }));
+            if (!isCurrent() || !host.same(target)) return;
+        }
         const speakers = currentRecord().turns.filter(turn => turn.role !== 'user').map(turn => turn.speaker);
-        const names = [...new Set([...draft.manual, ...draft.lines.flatMap(line => line.names), ...speakers])];
+        const cached = currentRecord().aiPeople ?? [];
+        const names = [...new Set([...draft.manual, ...draft.lines.flatMap(line => line.names), ...speakers, ...cached])];
         const snapshot = await host.read(target, names, draft.lines.map(line => line.text).join('\n'));
         if (!isCurrent() || !host.same(target)) return;
         state.snapshot = snapshot;
-        if (manual) state.status = snapshot.people.length
-            ? `已加载本楼场景，识别到 ${snapshot.people.length} 位人物。`
-            : '已重读本楼，暂未识别到在场人物。可用「指定…」补充。';
+        if (kind === 'local') {
+            const count = snapshot.people.filter(person => person.source !== 'AI 补识别').length;
+            state.status = count
+                ? `本地加载完毕，识别到 ${count} 位人物。`
+                : '本楼资料已读取。本地未识别到在场人物，可使用标题栏的「AI 补识别」。';
+        } else if (kind === 'ai') {
+            const added = snapshot.people.filter(person => person.source === 'AI 补识别' && !draft.manual.includes(person.name)).length;
+            state.status = added
+                ? `${reused ? '已读取本楼 AI 结果' : 'AI 识别完成'}，补充了 ${added} 位人物。`
+                : `${reused ? '已读取本楼 AI 结果' : 'AI 识别完成'}，暂无可补充的人物。`;
+        }
     } catch (error) {
-        if (isCurrent()) {
-            state.status = error.message;
+        if (isCurrent() && host.same(target)) {
+            const reason = error?.message || String(error);
+            state.status = kind === 'ai'
+                ? `AI 补识别失败：${reason}`
+                : `本地读取失败：${reason} 可尝试标题栏的「AI 补识别」。`;
             state.error = true;
         }
     } finally {
@@ -97,11 +119,6 @@ async function inspect(manual = false) {
             if (state.target === target && !state.pending) render();
         }
     }
-}
-
-function loadSceneButton(disabled, label = '加载本楼场景和人物') {
-    const loading = state.inspection?.target === state.target;
-    return button(loading ? '正在加载…' : label, () => void inspect(true), disabled || loading);
 }
 
 async function showRound(reveal, turns) {
@@ -128,7 +145,7 @@ async function showRound(reveal, turns) {
 
 async function send() {
     const target = state.target;
-    if (state.pending || state.busy || !host.same(target) || target.floor !== latestFloor(host.chat())) return;
+    if (state.pending || state.busy || state.inspection?.kind === 'ai' || !host.same(target) || target.floor !== latestFloor(host.chat())) return;
     const draft = currentDraft();
     const requested = draft.lines.filter(line => line.text.trim());
     if (!requested.length) return notice('请填写要说的话或动作。', true);
@@ -160,7 +177,7 @@ async function send() {
                 gender: turn.role === 'user' ? snapshot.playerGender : snapshot.avatarGenders[turn.speaker],
             }))],
         }));
-        draft.lines = [{ ...draft.lines[draft.active], text: '' }];
+        draft.lines = [{ ...draft.lines[draft.active], text: '', style: defaultStyle() }];
         draft.active = 0;
         draft.showManual = false;
         await showRound(reveal, turns);
@@ -258,11 +275,6 @@ function composer(draft, disabled) {
         setGender(chip, state.snapshot?.avatarGenders?.[name]);
         targets.append(chip);
     }
-    if (!state.snapshot?.people.length) {
-        const load = loadSceneButton(disabled, '加载场景');
-        load.classList.add('story-sidecar__chip');
-        targets.prepend(load);
-    }
     targets.append(targetButton('指定…', '手动指定人物', draft.showManual, () => {
         draft.showManual = !draft.showManual;
         render();
@@ -270,11 +282,14 @@ function composer(draft, disabled) {
     }));
     const nextButton = button('＋ 下一句', () => {
         if (!line.text.trim()) return;
-        if (draft.lines.at(-1).text.trim()) draft.lines.push(newLine(line.style));
+        if (draft.lines.at(-1).text.trim()) draft.lines.push(newLine());
         editLine(draft, draft.lines.length - 1);
     });
     nextButton.classList.add('story-sidecar__next');
     box.append(targets, nextButton);
+    if (!people.length && !state.inspection) {
+        box.append(element('p', 'story-sidecar__empty-people', '暂无在场人物，可使用上方「本地加载」或「AI 补识别」。'));
+    }
     if (draft.showManual) {
         const manual = element('div', 'story-sidecar__manual');
         const name = element('input', 'story-sidecar__manual-input');
@@ -322,6 +337,7 @@ function composer(draft, disabled) {
         sendButton.textContent = count > 1 ? `发送 ${count} 句` : '发送';
     };
     input.addEventListener('input', () => {
+        if (!line.text.trim() && input.value.trim()) line.style = defaultStyle();
         line.text = input.value;
         syncButtons();
     });
@@ -357,7 +373,6 @@ function renderContext() {
     inspector.id = 'story-sidecar-context';
     inspector.setAttribute('aria-label', '已读取的资料');
     const tools = element('div', 'story-sidecar__inspector-tools');
-    tools.append(loadSceneButton(state.pending || state.busy));
     inspector.append(tools);
     const snapshot = state.snapshot;
     if (!snapshot) return inspector;
@@ -384,6 +399,8 @@ function render() {
     const reveal = state.reveal?.target === target ? state.reveal : null;
     const turns = reveal ? saved.turns.slice(0, reveal.count) : saved.turns;
     const waiting = !readOnly && state.pending && !reveal?.playing;
+    const inspection = state.inspection?.target === target ? state.inspection : null;
+    const aiLoading = inspection?.kind === 'ai';
     const oldTranscript = panelBody.querySelector('.story-sidecar__transcript');
     const transcriptScroll = oldTranscript?.scrollTop ?? 0;
     const wasAtBottom = oldTranscript && oldTranscript.scrollHeight - oldTranscript.clientHeight - transcriptScroll <= 4;
@@ -410,18 +427,11 @@ function render() {
     contextButton.setAttribute('aria-controls', 'story-sidecar-context');
     const settings = button('设置', () => appearance.showModal());
     settings.setAttribute('aria-haspopup', 'dialog');
-    const close = button('收起', () => { state.target = null; refresh(); }, state.pending);
-    toolbar.append(contextButton);
-    if (!readOnly) {
-        const activeLine = draft.lines[draft.active];
-        const mode = element('select', 'story-sidecar__select story-sidecar__mode');
-        mode.setAttribute('aria-label', '玩家表达方式');
-        mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
-        mode.value = activeLine.style;
-        mode.disabled = state.pending || state.busy;
-        mode.addEventListener('change', () => { activeLine.style = mode.value; });
-        toolbar.append(mode);
-    }
+    const close = button('收起', () => { state.target = null; refresh(); }, state.pending || aiLoading);
+    const loadDisabled = state.pending || state.busy || Boolean(inspection);
+    toolbar.append(contextButton,
+        button(inspection && !aiLoading ? '正在读取…' : '本地加载', () => void inspect('local'), loadDisabled),
+        button(aiLoading ? 'AI 识别中…' : 'AI 补识别', () => void inspect('ai'), loadDisabled));
     toolbar.append(settings, close);
     header.append(toolbar);
     const transcript = element('div', 'story-sidecar__transcript');
@@ -466,7 +476,7 @@ function render() {
     const inspector = state.showContext ? renderContext() : null;
     const contents = inspector ? [header, inspector, transcript] : [header, transcript];
 
-    if (!readOnly) contents.push(composer(draft, state.pending || state.busy));
+    if (!readOnly) contents.push(composer(draft, state.pending || state.busy || aiLoading));
     if (!state.pending && (state.status || state.busy)) {
         const status = element('p', `story-sidecar__status${state.error ? ' story-sidecar__status--error' : ''}`,
             state.status || '正文生成中。');

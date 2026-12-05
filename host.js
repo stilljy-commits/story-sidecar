@@ -1,4 +1,4 @@
-import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, storyScene } from './core.js';
+import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, storyScene, storyText } from './core.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -84,6 +84,18 @@ export function createHost(window) {
         return endingExcerpt(row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes);
     }
 
+    function recognitionScene(target) {
+        if (!same(target)) throw new Error('当前楼层已变化。');
+        const rows = chat();
+        const row = rows[target.floor];
+        const prose = storyText(row.swipes?.[row.swipe_id ?? 0] ?? row.mes).slice(-12000);
+        if (!prose) throw new Error('本楼没有可用于识别的正文。');
+        const lastPlayer = rows.slice(0, target.floor).findLast(item => item.is_user);
+        const playerNames = [...new Set([context()?.name1, lastPlayer?.name]
+            .map(name => typeof name === 'string' ? name.trim() : '').filter(Boolean))];
+        return { prose, playerNames };
+    }
+
     async function read(target, targets = [], query = '') {
         if (!same(target)) throw new Error('当前楼层已变化。');
         const ctx = context();
@@ -126,9 +138,11 @@ export function createHost(window) {
             const expanded = ctx.substituteParams('{{persona}}');
             if (typeof expanded === 'string' && expanded !== '{{persona}}') persona = expanded;
         }
+        const cached = threads()[target.key]?.aiPeople;
+        const aiPeople = Array.isArray(cached) ? cached.filter(name => typeof name === 'string' && name.trim()) : [];
         return buildSnapshot({
             card, persona, chat: chat(), floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
-            ...variables,
+            aiPeople, ...variables,
         });
     }
 
@@ -179,6 +193,6 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, read, generate, onGeneration, clearHandoff,
+    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, recognitionScene, read, generate, onGeneration, clearHandoff,
         isSideRequest: () => sideRequest };
 }

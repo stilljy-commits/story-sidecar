@@ -26,11 +26,29 @@ export function createAppearance(root) {
     dialog.setAttribute('aria-labelledby', 'story-sidecar-settings-title');
     const title = document.createElement('h2');
     title.id = 'story-sidecar-settings-title';
-    title.textContent = '显示设置';
+    title.textContent = '场景对话设置';
     const form = document.createElement('form');
     form.method = 'dialog';
     const fields = document.createElement('div');
     fields.className = 'story-sidecar__settings-fields';
+
+    const expressionRow = document.createElement('div');
+    expressionRow.className = 'story-sidecar__setting-expression';
+    const expressionLabel = document.createElement('label');
+    expressionLabel.className = 'story-sidecar__setting-row story-sidecar__setting-background';
+    const expressionName = document.createElement('span');
+    expressionName.textContent = '默认表达方式';
+    const mode = document.createElement('select');
+    mode.className = 'story-sidecar__select';
+    mode.setAttribute('aria-describedby', 'story-sidecar-expression-help');
+    mode.append(new Option('轻修原意', 'light', true), new Option('情境润色', 'polish'));
+    mode.value = saved?.style === 'polish' ? 'polish' : 'light';
+    expressionLabel.append(expressionName, mode);
+    const help = document.createElement('p');
+    help.id = 'story-sidecar-expression-help';
+    help.textContent = '轻修原意保留你的用词和动作，只顺一下句子。情境润色让措辞和节奏更贴近场景，保留你的意图。用于新写的句子。';
+    expressionRow.append(expressionLabel, help);
+    fields.append(expressionRow);
 
     const rows = typography.map(({ key, label, color }) => {
         const row = document.createElement('div');
@@ -102,6 +120,7 @@ export function createAppearance(root) {
         value.version = appearanceVersion;
         value.height = slider.valueAsNumber;
         value.background = background.value;
+        value.style = mode.value;
         try {
             window.localStorage.setItem(storageKey, JSON.stringify(value));
         } catch {
@@ -131,5 +150,5 @@ export function createAppearance(root) {
     dialog.append(form);
     root.append(dialog);
     apply();
-    return dialog;
+    return { dialog, defaultStyle: () => mode.value };
 }

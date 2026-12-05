@@ -132,7 +132,7 @@
 .story-sidecar__heading-title { font-size: calc(var(--sidecar-text-size) + 3px); font-weight: 700; }
 .story-sidecar__scene { margin-top: 0.26rem; overflow-wrap: anywhere; }
 .story-sidecar__toolbar { display: flex; flex: none; flex-wrap: wrap; justify-content: end; max-width: 100%; gap: 0.3rem; }
-.story-sidecar__toolbar :is(.story-sidecar__button, .story-sidecar__mode) {
+.story-sidecar__toolbar .story-sidecar__button {
     min-height: 1.9rem;
     padding-inline: 0.48rem;
     border-color: var(--sidecar-line);
@@ -270,8 +270,14 @@
     border-top: 1px solid var(--sidecar-line);
     background: #f6f6f6;
 }
-.story-sidecar__composer > :is(.story-sidecar__queue, .story-sidecar__editing, .story-sidecar__manual) {
+.story-sidecar__composer > :is(.story-sidecar__queue, .story-sidecar__editing, .story-sidecar__manual, .story-sidecar__empty-people) {
     grid-column: 1 / -1;
+}
+.story-sidecar__empty-people {
+    margin: 0;
+    padding-inline: 0.13rem;
+    color: var(--sidecar-action-color);
+    line-height: 1.4;
 }
 .story-sidecar__waiting {
     display: flex;
@@ -354,11 +360,12 @@
     cursor: pointer;
 }
 .story-sidecar__chip { flex: none; border-radius: 999px; }
-.story-sidecar__chip[aria-pressed="true"] { background: #ededee; border-color: #bdbdc4; }
-.story-sidecar .story-sidecar__chip[data-gender][aria-pressed="true"] {
-    border-color: var(--sidecar-person-ink);
-    box-shadow: inset 0 0 0 1px var(--sidecar-person-ink);
-    font-weight: 680;
+.story-sidecar .story-sidecar__chip[aria-pressed="true"] {
+    border-color: #243b59;
+    background: #243b59;
+    box-shadow: inset 0 0 0 1px #d5e1f24d;
+    color: #fff;
+    font-weight: 700;
 }
 .story-sidecar__send { background: var(--sidecar-control); border-color: var(--sidecar-control); color: #fff; font-weight: 680; }
 .story-sidecar__composer > .story-sidecar__send {
@@ -413,6 +420,11 @@
 .story-sidecar__settings::backdrop { background: #15151a55; }
 .story-sidecar__settings h2 { margin: 0; padding: 0.95rem 1rem 0.55rem; font-size: 1.15rem; }
 .story-sidecar__settings-fields { padding-inline: 1rem; }
+.story-sidecar__setting-expression p {
+    margin: 0 0 0.68rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+}
 .story-sidecar__setting-row, .story-sidecar__setting-height {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
