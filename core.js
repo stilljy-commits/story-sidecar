@@ -48,6 +48,7 @@ export function storyText(value) {
     const text = String(value ?? '')
         .replace(/\r\n?/g, '\n')
         .replace(/```[^\n]*\n[\s\S]*?```/g, '')
+        .replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi, '')
         .replace(/<(details|status|statusbar|status_bar|status_block|status_panel|stat_data|tableEdit|状态栏|状态面板)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
         .replace(/<action\b[^>]*>([\s\S]*?)<\/action\s*>/gi, (block, content) => {
             const lines = content.split('\n').map(line => line.trim()).filter(Boolean);
@@ -420,6 +421,8 @@ export function sceneCastPrompts({ prose, playerNames }) {
 }
 
 function parseRoundPayload(answer, cast = false) {
+    const refusalMessage = cast ? '模型因内容限制未返回人物识别结果。' : '模型因内容限制未生成本轮回复，草稿已保留。';
+    if (typeof answer?.refusal === 'string' && answer.refusal.trim()) throw new Error(refusalMessage);
     const raw = typeof answer === 'string' ? answer : answer?.text || answer?.content;
     const body = String(typeof raw === 'string' ? raw : '')
         .replace(/<(think|thought|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
@@ -444,6 +447,9 @@ function parseRoundPayload(answer, cast = false) {
             try { return JSON.parse(fixed); } catch { break; }
         }
     }
+    const refusal = /我(?:无法|不能|没法|不会)|\bi\s+(?:cannot|can['’]t|am unable|won['’]t)\b/i.test(body)
+        && /(?:露骨|色情|性描写|成人内容|内容政策|内容限制|\bexplicit\b|\bsexual\b|content policy|safety guidelines)/i.test(body);
+    if (refusal) throw new Error(refusalMessage);
     throw new Error(cast ? 'AI 识别结果格式无法读取。' : '角色回复格式无法读取（没有完整的回复 JSON），草稿已保留。');
 }
 
