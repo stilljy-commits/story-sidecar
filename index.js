@@ -1,4 +1,4 @@
-import { cleanNarrative, dialoguePrompts, latestFloor } from './core.js';
+import { audienceLabel, dialoguePrompts, latestFloor, parseRound } from './core.js';
 import { createHost } from './host.js';
 
 const host = createHost(window);
@@ -32,12 +32,12 @@ function button(text, action, isDisabled = false) {
 function currentDraft() {
     const { id, key } = state.target;
     const scope = JSON.stringify([id, key]);
-    if (!drafts.has(scope)) drafts.set(scope, { speaker: '', text: '', note: undefined });
+    if (!drafts.has(scope)) drafts.set(scope, { mode: 'none', names: [], manual: [], style: 'light', text: '', showManual: false });
     return drafts.get(scope);
 }
 
 function currentRecord() {
-    return host.threads()[state.target?.key] ?? { turns: [], handoff: '' };
+    return host.threads()[state.target?.key] ?? { turns: [] };
 }
 
 function notice(text, error = false) {
@@ -61,10 +61,9 @@ async function inspect() {
     if (!target || !host.same(target)) return;
     const draft = currentDraft();
     try {
-        const snapshot = await host.read(target, draft.speaker, draft.text);
-        if (state.target !== target || !host.same(target)) return;
+        const snapshot = await host.read(target, draft.names, draft.text);
+        if (state.target !== target || !host.same(target) || state.pending) return;
         state.snapshot = snapshot;
-        if (!draft.speaker) draft.speaker = snapshot.people.find(person => person.confirmed)?.name || snapshot.people[0]?.name || '';
         render();
     } catch (error) {
         if (state.target === target) notice(error.message, true);
@@ -75,58 +74,138 @@ async function send() {
     const target = state.target;
     if (state.pending || state.busy || !host.same(target) || target.floor !== latestFloor(host.chat())) return;
     const draft = currentDraft();
-    const speaker = draft.speaker.trim();
     const text = draft.text.trim();
-    if (!speaker || !text) return notice('请填写说话对象和你要说的话。', true);
+    if (!text) return notice('请填写要说的话或动作。', true);
     state.pending = true;
     notice('正在等角色回答…');
     try {
-        const snapshot = await host.read(target, speaker, text);
+        const snapshot = await host.read(target, draft.mode === 'all' ? peopleIn(state.snapshot, draft) : draft.names, text);
+        if (!host.same(target) || state.busy || latestFloor(host.chat()) !== target.floor) throw new Error('正文已变化。草稿已保留。');
         state.snapshot = snapshot;
-        if (state.busy || latestFloor(host.chat()) !== target.floor) throw new Error('正文已开始推进。草稿已保留。');
-        const messages = dialoguePrompts(snapshot, speaker, currentRecord().turns, text);
+        const present = peopleIn(snapshot, draft);
+        const names = draft.mode === 'all' ? present : draft.names.filter(name => present.includes(name));
+        if (draft.mode === 'selected' && !names.length) throw new Error('原来选中的人物已不在名单，请重新选择。');
+        const scene = { present, audience: { mode: draft.mode, names } };
+        const messages = dialoguePrompts(snapshot, scene, currentRecord().turns, text, draft.style);
         const answer = await host.generate(messages);
-        const reply = cleanNarrative(typeof answer === 'string' ? answer : answer?.text).slice(0, 1000);
-        if (!reply) throw new Error('模型没有返回可用台词。');
+        const turns = parseRound(answer, scene, text);
         if (!host.same(target) || latestFloor(host.chat()) !== target.floor) throw new Error('楼层已变化。草稿保留在原楼。');
         await host.update(target, record => ({
-            ...record, turns: [...record.turns, { role: 'user', speaker, text }, { role: 'assistant', speaker, text: reply }],
+            ...record, turns: [...record.turns, ...turns],
         }));
         draft.text = '';
-        draft.note = undefined;
-        state.status = '对话已保存。';
+        if (state.target === target) state.status = '已保存，续写时自动带入。';
     } catch (error) {
-        state.status = error.message || '发送失败。';
-        state.error = true;
+        if (state.target === target) {
+            state.status = error.message || '发送失败。';
+            state.error = true;
+        }
     } finally {
         state.pending = false;
         refresh();
     }
 }
 
-async function confirmHandoff(note) {
-    const target = state.target;
-    if (state.pending || state.busy || !host.same(target) || target.floor !== latestFloor(host.chat())) return;
-    if (typeof host.helper()?.injectPrompts !== 'function') return notice('酒馆助手的提示词注入接口未就绪。', true);
-    const content = note.trim();
-    if (!content) return notice('请先填写要交给正文的内容。', true);
-    state.pending = true;
-    render();
-    try {
-        await host.update(target, record => ({ ...record, handoff: content }));
-        notice('已带入。回到酒馆主输入框正常发送即可续写。');
-    } catch (error) {
-        notice(error.message, true);
-    } finally {
-        state.pending = false;
-        render();
-    }
+function peopleIn(snapshot, draft) {
+    return [...new Set([...(snapshot?.people ?? []).map(person => person.name), ...draft.manual])];
 }
 
 function details(title) {
     const node = element('details', 'story-sidecar__details');
     node.append(element('summary', '', title));
     return node;
+}
+
+function composer(draft, disabled) {
+    const box = element('div', 'story-sidecar__composer');
+    const targets = element('div', 'story-sidecar__targets');
+    targets.setAttribute('role', 'group');
+    targets.setAttribute('aria-label', '对话对象');
+    const targetButton = (text, fullName, selected, onClick) => {
+        const chip = button(text, onClick, disabled);
+        chip.classList.add('story-sidecar__chip');
+        chip.title = fullName;
+        chip.setAttribute('aria-label', fullName);
+        chip.setAttribute('aria-pressed', String(selected));
+        return chip;
+    };
+    for (const [mode, label] of [['all', '所有人'], ['none', '无目标']]) {
+        targets.append(targetButton(label, label, draft.mode === mode, () => {
+            draft.mode = mode;
+            draft.names = [];
+            render();
+        }));
+    }
+    const people = peopleIn(state.snapshot, draft);
+    const abbreviations = people.map(name => Array.from(name).slice(-2).join(''));
+    for (const [index, name] of people.entries()) {
+        const short = abbreviations[index];
+        const label = abbreviations.indexOf(short) === abbreviations.lastIndexOf(short) ? short : name;
+        targets.append(targetButton(label, name, draft.mode === 'selected' && draft.names.includes(name), () => {
+            const selected = draft.mode === 'selected' ? draft.names : [];
+            draft.names = selected.includes(name) ? selected.filter(item => item !== name) : [...selected, name];
+            draft.mode = draft.names.length ? 'selected' : 'none';
+            render();
+        }));
+    }
+    targets.append(targetButton('指定…', '手动指定人物', draft.showManual, () => {
+        draft.showManual = !draft.showManual;
+        render();
+        if (draft.showManual) panelBody.querySelector('.story-sidecar__manual-input')?.focus();
+    }));
+    box.append(targets);
+    if (draft.showManual) {
+        const manual = element('div', 'story-sidecar__manual');
+        const name = element('input', 'story-sidecar__manual-input');
+        name.maxLength = 40;
+        name.placeholder = '人物全名';
+        name.setAttribute('aria-label', '手动指定的人物全名');
+        name.disabled = disabled;
+        const add = () => {
+            const actor = name.value.trim();
+            if (!actor) return;
+            if (!people.includes(actor)) draft.manual = [...draft.manual, actor];
+            draft.names = [...new Set([...(draft.mode === 'selected' ? draft.names : []), actor])];
+            draft.mode = 'selected';
+            draft.showManual = false;
+            render();
+        };
+        name.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' || event.isComposing) return;
+            event.preventDefault();
+            add();
+        });
+        manual.append(name, button('添加', add, disabled));
+        box.append(manual);
+    }
+
+    const row = element('div', 'story-sidecar__input-row');
+    const input = element('textarea', 'story-sidecar__input');
+    input.setAttribute('aria-label', '你要说的话和动作');
+    input.placeholder = '说一句话，也可以写下你的动作…';
+    input.maxLength = 600;
+    input.rows = 2;
+    input.value = draft.text;
+    input.disabled = disabled;
+    input.addEventListener('input', () => { draft.text = input.value; });
+    input.addEventListener('keydown', event => {
+        if (event.isComposing || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+        event.preventDefault();
+        void send();
+    });
+    const mode = element('select', 'story-sidecar__select');
+    mode.setAttribute('aria-label', '玩家表达方式');
+    mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
+    mode.value = draft.style;
+    mode.disabled = disabled;
+    mode.addEventListener('change', () => { draft.style = mode.value; });
+    const actions = element('div', 'story-sidecar__actions');
+    const sendButton = button('发送', () => void send(), disabled);
+    sendButton.classList.add('story-sidecar__send');
+    actions.append(mode, sendButton);
+    row.append(input, actions);
+    box.append(row);
+    return box;
 }
 
 function render() {
@@ -137,23 +216,36 @@ function render() {
     const last = latestFloor(host.chat());
     const readOnly = target.floor !== last;
     const wasInspecting = panelBody.querySelector('[data-sidecar-context]')?.open;
-    const wasConfirming = panelBody.querySelector('[data-sidecar-handoff]')?.open;
+    const oldTranscript = panelBody.querySelector('.story-sidecar__transcript');
+    const transcriptScroll = oldTranscript?.scrollTop ?? 0;
+    const targetsScroll = panelBody.querySelector('.story-sidecar__targets')?.scrollLeft ?? 0;
+    const focused = document.activeElement;
+    const editing = focused?.classList.contains('story-sidecar__input');
+    const caret = editing ? [focused.selectionStart, focused.selectionEnd] : null;
     const header = element('header', 'story-sidecar__header');
-    header.append(element('strong', '', `楼内对话 · 第 ${target.floor} 楼`));
+    const heading = element('div', 'story-sidecar__heading');
+    heading.append(element('strong', '', `楼内对话 · 第 ${target.floor} 楼`));
+    const scene = state.snapshot?.scene;
+    const description = scene && [scene.date, scene.time, scene.place].filter(Boolean).join(' · ');
+    if (description) heading.append(element('div', 'story-sidecar__scene', description));
+    header.append(heading);
     header.append(button('收起', () => { state.target = null; refresh(); }, state.pending));
-    const contents = [header];
-
-    if (saved.turns.length) {
-        const transcript = element('div', 'story-sidecar__transcript');
-        transcript.setAttribute('aria-label', '对话记录');
-        for (const turn of saved.turns) {
-            const line = element('div', `story-sidecar__line story-sidecar__line--${turn.role}`);
-            line.append(element('span', 'story-sidecar__speaker', turn.role === 'user' ? `你 → ${turn.speaker}` : turn.speaker));
-            line.append(element('span', 'story-sidecar__text', turn.text));
-            transcript.append(line);
-        }
-        contents.push(transcript);
+    const transcript = element('div', 'story-sidecar__transcript');
+    transcript.setAttribute('aria-label', '对话记录');
+    transcript.dataset.version = `${target.id}:${target.key}:${saved.turns.length}`;
+    for (const turn of saved.turns) {
+        const own = turn.role === 'user';
+        const line = element('div', `story-sidecar__line story-sidecar__line--${own ? 'user' : 'assistant'}`);
+        const label = own ? audienceLabel(turn.audience) || turn.speaker : turn.speaker;
+        line.append(element('span', 'story-sidecar__speaker', own ? `我${label ? ` · ${label}` : ''}` : label));
+        const bubble = element('div', 'story-sidecar__bubble');
+        if (turn.action) bubble.append(element('div', 'story-sidecar__action', turn.action));
+        if (turn.text) bubble.append(element('div', 'story-sidecar__text', turn.text));
+        line.append(bubble);
+        transcript.append(line);
     }
+    if (!saved.turns.length) transcript.append(element('p', 'story-sidecar__empty', '这里还没有现场对话。'));
+    const contents = [header, transcript];
 
     const inspector = details('查看读取的资料');
     inspector.dataset.sidecarContext = '';
@@ -173,57 +265,7 @@ function render() {
     }
     contents.push(inspector);
 
-    if (!readOnly) {
-        const row = element('div', 'story-sidecar__input-row');
-        const speaker = element('input', 'story-sidecar__speaker-input');
-        speaker.type = 'text';
-        speaker.maxLength = 60;
-        speaker.setAttribute('aria-label', '对话对象');
-        speaker.setAttribute('list', 'story-sidecar-people');
-        speaker.placeholder = '对谁说';
-        speaker.value = draft.speaker;
-        speaker.disabled = state.pending || state.busy;
-        speaker.addEventListener('input', () => { draft.speaker = speaker.value; });
-        const list = element('datalist');
-        list.id = 'story-sidecar-people';
-        for (const person of state.snapshot?.people ?? []) {
-            const option = element('option');
-            option.value = person.name;
-            option.label = person.source;
-            list.append(option);
-        }
-        const input = element('textarea', 'story-sidecar__input');
-        input.setAttribute('aria-label', '你要说的话');
-        input.placeholder = '在这幕里说一句话…';
-        input.maxLength = 600;
-        input.rows = 2;
-        input.value = draft.text;
-        input.disabled = state.pending || state.busy;
-        input.addEventListener('input', () => { draft.text = input.value; });
-        input.addEventListener('keydown', event => {
-            if (event.isComposing || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
-            event.preventDefault();
-            void send();
-        });
-        row.append(speaker, list, input, button('说话', () => void send(), state.pending || state.busy));
-        contents.push(row);
-        if (saved.turns.length) {
-            const confirm = details(saved.handoff ? '已带入正文 · 编辑' : '带入下一楼');
-            confirm.dataset.sidecarHandoff = '';
-            confirm.open = Boolean(wasConfirming);
-            const note = element('textarea', 'story-sidecar__input');
-            note.rows = 3;
-            note.maxLength = 1250;
-            note.setAttribute('aria-label', '要带入正文的内容');
-            const proposal = saved.turns.slice(-6).map(turn => turn.role === 'user'
-                ? `我对${turn.speaker}说：${turn.text}` : `${turn.speaker}：${turn.text}`).join('\n');
-            note.value = draft.note ?? (saved.handoff || proposal.slice(0, 1250));
-            note.disabled = state.pending || state.busy;
-            note.addEventListener('input', () => { draft.note = note.value; });
-            confirm.append(note, button('确认带入', () => void confirmHandoff(note.value), state.pending || state.busy));
-            contents.push(confirm);
-        }
-    }
+    if (!readOnly) contents.push(composer(draft, state.pending || state.busy));
     if (state.status || state.busy) {
         const status = element('p', `story-sidecar__status${state.error ? ' story-sidecar__status--error' : ''}`,
             state.status || '正文生成中。');
@@ -231,6 +273,14 @@ function render() {
         contents.push(status);
     }
     panelBody.replaceChildren(...contents);
+    transcript.scrollTop = oldTranscript?.dataset.version === transcript.dataset.version ? transcriptScroll : transcript.scrollHeight;
+    const targets = panelBody.querySelector('.story-sidecar__targets');
+    if (targets) targets.scrollLeft = targetsScroll;
+    const input = panelBody.querySelector('.story-sidecar__input');
+    if (caret && input && !input.disabled) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(...caret);
+    }
 }
 
 function observe(chatNode) {
@@ -320,11 +370,13 @@ function init(attempt = 0) {
         schedule();
     });
     on('GENERATION_AFTER_COMMANDS', (type, options, dryRun) => {
-        if (dryRun || (type && !['normal', 'continue', 'regenerate', 'swipe', 'group_chat'].includes(type))) return;
+        if (dryRun || host.isSideRequest() || (type && !['normal', 'continue', 'regenerate', 'swipe', 'group_chat'].includes(type))) return;
         state.busy = true;
         try { host.onGeneration(type, options, dryRun); } catch (error) { console.warn('楼内对话交接失败', error); }
+        schedule();
     });
-    for (const key of ['GENERATION_ENDED', 'GENERATION_STOPPED']) on(key, () => {
+    for (const key of ['GENERATION_ENDED', 'GENERATION_STOPPED']) on(key, generation => {
+        if (typeof generation === 'string' && generation.startsWith('story-sidecar-')) return;
         state.busy = false;
         host.clearHandoff();
         schedule();

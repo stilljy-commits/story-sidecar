@@ -42,7 +42,9 @@ export function createHost(window) {
     }
 
     function getCard(ctx) {
-        const ch = ctx.characters?.[ctx.characterId] ?? {};
+        const ch = ctx.characters?.[ctx.characterId]
+            ?? ctx.characters?.find?.(character => character.name === ctx.name2)
+            ?? {};
         return {
             name: ch.data?.name || ch.name || ctx.name2 || '',
             description: ch.data?.description || ch.description || '',
@@ -53,7 +55,7 @@ export function createHost(window) {
         };
     }
 
-    async function read(target, speaker = '', query = '') {
+    async function read(target, targets = [], query = '') {
         if (!same(target)) throw new Error('当前楼层已变化。');
         const ctx = context();
         const api = helper();
@@ -61,14 +63,14 @@ export function createHost(window) {
         const notices = [];
         const row = chat()[target.floor];
         const savedVariables = row?.variables;
-        let stat = Array.isArray(savedVariables)
-            ? savedVariables[row.swipe_id ?? 0]?.stat_data
-            : savedVariables?.stat_data;
+        const fallback = Array.isArray(savedVariables) ? savedVariables[row.swipe_id ?? 0] : savedVariables;
+        let variables;
         try {
             const settings = { type: 'message', message_id: target.floor };
-            stat = api?.getVariables?.(settings)?.stat_data ?? window.Mvu?.getMvuData?.(settings)?.stat_data ?? stat;
+            variables = api?.getVariables?.(settings);
+            if (!variables?.stat_data) variables = window.Mvu?.getMvuData?.(settings);
         } catch {
-            if (!stat) notices.push('这个楼层的扩展状态未读取到。');
+            if (!fallback?.stat_data) notices.push('这个楼层的扩展状态未读取到。');
         }
         const names = new Set();
         let primary = card.world;
@@ -105,7 +107,11 @@ export function createHost(window) {
             const expanded = ctx.substituteParams('{{persona}}');
             if (typeof expanded === 'string' && expanded !== '{{persona}}') persona = expanded;
         }
-        return buildSnapshot({ card, persona, chat: chat(), floor: target.floor, stat, entries, speaker, query, notices });
+        return buildSnapshot({
+            card, persona, chat: chat(), floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
+            stat: variables?.stat_data ?? fallback?.stat_data,
+            delta: variables?.delta_data ?? fallback?.delta_data,
+        });
     }
 
     async function generate(messages) {
@@ -127,7 +133,7 @@ export function createHost(window) {
                 should_silence: true,
                 should_stream: false,
                 max_chat_history: 0,
-                custom_api: { max_tokens: 384 },
+                custom_api: { max_tokens: 1050 },
                 ordered_prompts: messages,
             })]);
         } finally {
@@ -155,5 +161,6 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, helper, chat, scope, anchor, same, threads, update, read, generate, onGeneration, clearHandoff };
+    return { context, chat, anchor, same, threads, update, read, generate, onGeneration, clearHandoff,
+        isSideRequest: () => sideRequest };
 }
