@@ -153,6 +153,27 @@ function characterProfile(stat, person, speaker) {
     }).join('\n');
 }
 
+function genderOf(record) {
+    const value = scalar(record?.性别 ?? record?.gender ?? record?.sex).toLowerCase();
+    if (/^(男|男性|male|m)$/.test(value)) return 'male';
+    if (/^(女|女性|female|f)$/.test(value)) return 'female';
+    return '';
+}
+
+function genderInText(text) {
+    const label = cleanNarrative(text).match(/(?:^|[\n，,；;])\s*(?:[-*]\s*)?(?:性别|gender)\s*[：:]\s*(男性?|女性?|male|female)(?=[\s，,。；;]|$)/i);
+    return genderOf({ gender: label?.[1] });
+}
+
+function sceneGender(stat, person, name) {
+    if (!name) return '';
+    return genderOf(person?.record)
+        || genderOf(stat?.[name])
+        || genderOf(stat?.角色档案?.[name])
+        || (stat?.女性角色档案?.[name] || person?.source.endsWith('当前在场互动女性') ? 'female' : '')
+        || (stat?.男性角色档案?.[name] || person?.source.endsWith('当前在场互动男性') ? 'male' : '');
+}
+
 export function storyScene(raw, stat) {
     const world = stat?.世界档案 ?? {};
     const stamp = String(raw ?? '').match(/<globalTime\b[^>]*>\s*T_story\s*[：:]\s*([^<\n]+)/i)?.[1] ?? '';
@@ -171,6 +192,12 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
     const format = (title, value) => ({ title, value: value || '' });
     const scene = storyScene(raw, stat);
     const names = [...new Set([...targets, ...people.map(person => person.name)])].slice(0, 16);
+    const avatarGenders = Object.fromEntries([...new Set([...targets, ...people.map(person => person.name)])].map(name => [
+        name, sceneGender(stat, people.find(person => person.name === name), name)
+            || (name === card?.name ? genderInText(card.description) : ''),
+    ]));
+    const playerGender = sceneGender(stat, null, userName)
+        || genderOf(stat?.主角) || genderOf(stat?.玩家) || genderOf(stat?.user) || genderInText(persona);
     const sections = [
         format(`角色卡 · ${card?.name || '当前卡'}`, crop(cleanNarrative([card?.description, card?.personality, card?.scenario].filter(Boolean).join('\n')), 2400)),
         format('玩家设定', crop(cleanNarrative(persona), 800)),
@@ -179,7 +206,7 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
         ...lore.map(entry => format(`世界书 · ${entry.source} / ${entry.title}`, entry.text)),
         ...story.map(row => format(`第 ${row.floor} 楼 · ${row.speaker}`, row.text)),
     ].filter(section => section.value);
-    return { people, scene, sections, notices, loreCount: lore.length, storyCount: story.length };
+    return { people, scene, sections, notices, avatarGenders, playerGender, loreCount: lore.length, storyCount: story.length };
 }
 
 export function audienceLabel(audience) {

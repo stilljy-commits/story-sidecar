@@ -1,5 +1,6 @@
 import { audienceLabel, dialoguePrompts, latestFloor, parseRound } from './core.js';
 import { createHost } from './host.js';
+import { createAppearance } from './appearance.js';
 
 const host = createHost(window);
 const drafts = new Map();
@@ -10,6 +11,7 @@ root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
+const appearance = createAppearance(root);
 let queued = false;
 let bound = false;
 let observedChat = null;
@@ -103,7 +105,10 @@ async function send() {
         const turns = parseRound(answer, present, lines);
         if (!host.same(target) || latestFloor(host.chat()) !== target.floor) throw new Error('楼层已变化。草稿保留在原楼。');
         await host.update(target, record => ({
-            ...record, turns: [...record.turns, ...turns.map(turn => ({ ...turn, round: record.turns.length }))],
+            ...record, turns: [...record.turns, ...turns.map(turn => ({
+                ...turn, round: record.turns.length,
+                gender: turn.role === 'user' ? snapshot.playerGender : snapshot.avatarGenders[turn.speaker],
+            }))],
         }));
         draft.lines = [{ ...draft.lines[draft.active], text: '' }];
         draft.active = 0;
@@ -249,7 +254,6 @@ function composer(draft, disabled) {
     mode.value = line.style;
     mode.disabled = disabled;
     mode.addEventListener('change', () => { line.style = mode.value; });
-    const actions = element('div', 'story-sidecar__actions');
     const buttons = element('div', 'story-sidecar__send-actions');
     const nextButton = button('＋ 下一句', () => {
         if (!line.text.trim()) return;
@@ -270,9 +274,8 @@ function composer(draft, disabled) {
         syncButtons();
     });
     syncButtons();
-    buttons.append(nextButton, sendButton);
-    actions.append(mode, buttons);
-    row.append(input, actions);
+    buttons.append(mode, nextButton, sendButton);
+    row.append(input, buttons);
     box.append(row);
     return box;
 }
@@ -351,8 +354,10 @@ function render() {
     contextButton.classList.add('story-sidecar__context-toggle');
     contextButton.setAttribute('aria-expanded', String(state.showContext));
     contextButton.setAttribute('aria-controls', 'story-sidecar-context');
+    const settings = button('设置', () => appearance.showModal());
+    settings.setAttribute('aria-haspopup', 'dialog');
     const close = button('收起', () => { state.target = null; refresh(); }, state.pending);
-    toolbar.append(contextButton, close);
+    toolbar.append(contextButton, settings, close);
     header.append(toolbar);
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');
@@ -371,6 +376,8 @@ function render() {
         const line = element('div', `story-sidecar__line story-sidecar__line--${own ? 'user' : 'assistant'}`);
         const label = own ? audienceLabel(turn.audience) || turn.speaker : turn.speaker;
         const avatar = element('span', 'story-sidecar__avatar', own ? '我' : Array.from(label || '角')[0]);
+        const gender = (own ? state.snapshot?.playerGender : state.snapshot?.avatarGenders?.[label]) || turn.gender;
+        if (gender === 'male' || gender === 'female') avatar.classList.add(`story-sidecar__avatar--${gender}`);
         avatar.setAttribute('aria-hidden', 'true');
         line.append(avatar);
         line.append(element('span', 'story-sidecar__speaker', own ? `我${label ? ` · ${label}` : ''}` : label));
@@ -420,6 +427,7 @@ function refresh() {
     const last = latestFloor(chat);
     const managed = window.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.() === true;
     if (!host.same(state.target)) state.target = null;
+    if (!state.target && appearance.open) appearance.close();
     for (const entry of chatNode.querySelectorAll('.story-sidecar__entry')) {
         const floor = Number(entry.dataset.floor);
         if (managed || floor === state.target?.floor || (floor !== last && !host.threads()[host.anchor(floor)?.key]?.turns?.length)) entry.remove();
