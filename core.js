@@ -26,12 +26,12 @@ export function endingExcerpt(value) {
         .replace(/<(details|status|statusbar|status_block|status_panel)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
         .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, ''));
     const paragraphs = prose.split(/\n+/).map(line => line.trim())
-        .filter(line => line && !/^[-*_]{3,}$/.test(line)).slice(-3);
+        .filter(line => line && !/^[-*_]{3,}$/.test(line));
     const text = paragraphs.join('\n\n');
     const points = Array.from(text);
-    if (points.length <= 420) return paragraphs;
-    const tail = points.slice(-419).join('');
-    const boundary = tail.match(/^.{0,80}?[。！？][”’」』]?\s*|^[\s\S]{0,80}?\n\n/u);
+    if (points.length <= 500) return paragraphs;
+    const tail = points.slice(-499).join('');
+    const boundary = tail.match(/^.{0,40}?[。！？][”’」』]?\s*|^[\s\S]{0,40}?\n\n/u);
     return `…${tail.slice(boundary?.[0].length ?? 0).trimStart()}`.split(/\n\n+/);
 }
 
