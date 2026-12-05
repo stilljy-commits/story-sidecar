@@ -1,11 +1,12 @@
 .story-sidecar, .story-sidecar__entry {
     --sidecar-paper: #fff;
-    --sidecar-ink: #292c30;
-    --sidecar-muted: #5d6167;
-    --sidecar-line: #e5e5e6;
-    --sidecar-shell: #373941;
-    --sidecar-mint: #bde6ad;
-    --sidecar-received: #f0f0f1;
+    --sidecar-chat: #ededed;
+    --sidecar-ink: #171717;
+    --sidecar-muted: #707070;
+    --sidecar-line: #dedede;
+    --sidecar-control: #262626;
+    --sidecar-mint: #95ec69;
+    --sidecar-received: #fff;
     color: var(--sidecar-ink);
 }
 
@@ -15,17 +16,17 @@
     max-width: 48rem;
     margin: 0.85rem auto;
     padding: 0.34rem;
-    border: 1px solid #32333a;
+    border: 1px solid var(--sidecar-line);
     border-radius: 1.14rem;
-    background: var(--sidecar-shell);
-    box-shadow: 0 11px 30px -14px #1e1f2870;
+    background: var(--sidecar-chat);
+    box-shadow: 0 11px 30px -14px #0004;
     font-size: 0.92em;
 }
 .story-sidecar__body {
     display: flex;
     flex-direction: column;
     border-radius: 0.86rem;
-    background: var(--sidecar-paper);
+    background: var(--sidecar-chat);
     overflow: hidden;
 }
 .story-sidecar--docked:not(.story-sidecar--collapsed) > .story-sidecar__body { max-height: calc(65dvh - 0.7rem); }
@@ -67,7 +68,7 @@
     width: 2.25rem;
     height: 2.25rem;
     border-radius: 0.66rem;
-    background: var(--sidecar-shell);
+    background: var(--sidecar-control);
 }
 .story-sidecar__entry-icon::before {
     content: "";
@@ -85,7 +86,7 @@
     height: 0.24rem;
     border-inline-start: 1.6px solid #fff;
     border-block-end: 1.6px solid #fff;
-    background: var(--sidecar-shell);
+    background: var(--sidecar-control);
     transform: skewY(-26deg);
 }
 .story-sidecar__entry-copy { min-width: 0; display: grid; gap: 0.08rem; line-height: 1.23; }
@@ -118,7 +119,7 @@
     gap: 0.65rem;
     padding: 0.63rem 0.83rem;
     border-bottom: 1px solid var(--sidecar-line);
-    background: var(--sidecar-paper);
+    background: var(--sidecar-chat);
     color: var(--sidecar-ink);
 }
 .story-sidecar__heading { min-width: 0; line-height: 1.25; }
@@ -131,11 +132,11 @@
     border-color: var(--sidecar-line);
     border-radius: 0.46rem;
     color: var(--sidecar-ink);
-    background: var(--sidecar-paper);
+    background: var(--sidecar-chat);
     font-size: 0.84em;
 }
-.story-sidecar__toolbar .story-sidecar__button:hover { background: #f5f5f6; }
-.story-sidecar__toolbar [aria-expanded="true"] { border-color: #bdbdc4; background: #ededee; }
+.story-sidecar__toolbar .story-sidecar__button:hover { background: #e3e3e3; }
+.story-sidecar__toolbar [aria-expanded="true"] { border-color: #c9c9c9; background: #ddd; }
 
 .story-sidecar__transcript {
     display: flex;
@@ -217,17 +218,17 @@
 .story-sidecar__line--user .story-sidecar__action { border-inline-start: 0; border-inline-end: 2px solid #d4d4d9; }
 .story-sidecar__bubble {
     padding: 0.46rem 0.68rem;
-    border: 1px solid #e4e4e7;
+    border: 1px solid var(--sidecar-received);
     border-radius: 0.26rem 0.83rem 0.83rem 0.83rem;
     background: var(--sidecar-received);
     color: var(--sidecar-ink);
     text-align: start;
 }
 .story-sidecar__line--user .story-sidecar__bubble {
-    border-color: #acd69e;
+    border-color: var(--sidecar-mint);
     border-radius: 0.83rem 0.26rem 0.83rem 0.83rem;
     background: var(--sidecar-mint);
-    color: #213d28;
+    color: var(--sidecar-ink);
 }
 .story-sidecar__empty { margin: auto; color: var(--sidecar-muted); }
 
@@ -252,7 +253,7 @@
     gap: 0.41rem;
     padding: 0.6rem 0.82rem;
     border-top: 1px solid var(--sidecar-line);
-    background: var(--sidecar-paper);
+    background: #f6f6f6;
 }
 .story-sidecar__queue {
     display: grid;
@@ -316,7 +317,7 @@
 }
 .story-sidecar__chip { flex: none; border-radius: 999px; font-size: 0.89em; }
 .story-sidecar__chip[aria-pressed="true"] { background: #ededee; border-color: #bdbdc4; color: var(--sidecar-ink); }
-.story-sidecar__send { background: var(--sidecar-shell); border-color: var(--sidecar-shell); color: #fff; font-weight: 680; }
+.story-sidecar__send { background: var(--sidecar-control); border-color: var(--sidecar-control); color: #fff; font-weight: 680; }
 .story-sidecar__button:disabled { cursor: default; opacity: 0.61; }
 .story-sidecar__input, .story-sidecar__manual-input {
     box-sizing: border-box;
