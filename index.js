@@ -4,7 +4,7 @@ import { createAppearance } from './appearance.js';
 
 const host = createHost(window);
 const drafts = new Map();
-const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, showContext: false, status: '', error: false };
+const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, inspection: null, showContext: false, status: '', error: false };
 const root = document.createElement('section');
 root.className = 'story-sidecar';
 root.setAttribute('aria-label', '楼内对话');
@@ -68,20 +68,40 @@ function open(floor) {
     if (state.target) void inspect();
 }
 
-async function inspect() {
+async function inspect(manual = false) {
     const target = state.target;
-    if (!target || !host.same(target)) return;
+    if (!target || !host.same(target) || state.pending) return;
+    const inspection = { target };
+    state.inspection = inspection;
     const draft = currentDraft();
+    const isCurrent = () => state.inspection === inspection && state.target === target && !state.pending;
+    if (manual) notice('');
+    else render();
     try {
         const speakers = currentRecord().turns.filter(turn => turn.role !== 'user').map(turn => turn.speaker);
         const names = [...new Set([...draft.manual, ...draft.lines.flatMap(line => line.names), ...speakers])];
         const snapshot = await host.read(target, names, draft.lines.map(line => line.text).join('\n'));
-        if (state.target !== target || !host.same(target) || state.pending) return;
+        if (!isCurrent() || !host.same(target)) return;
         state.snapshot = snapshot;
-        render();
+        if (manual) state.status = snapshot.people.length
+            ? `已加载本楼场景，识别到 ${snapshot.people.length} 位人物。`
+            : '已重读本楼，暂未识别到在场人物。可用「指定…」补充。';
     } catch (error) {
-        if (state.target === target) notice(error.message, true);
+        if (isCurrent()) {
+            state.status = error.message;
+            state.error = true;
+        }
+    } finally {
+        if (state.inspection === inspection) {
+            state.inspection = null;
+            if (state.target === target && !state.pending) render();
+        }
     }
+}
+
+function loadSceneButton(disabled, label = '加载本楼场景和人物') {
+    const loading = state.inspection?.target === state.target;
+    return button(loading ? '正在加载…' : label, () => void inspect(true), disabled || loading);
 }
 
 async function showRound(reveal, turns) {
@@ -112,6 +132,7 @@ async function send() {
     const draft = currentDraft();
     const requested = draft.lines.filter(line => line.text.trim());
     if (!requested.length) return notice('请填写要说的话或动作。', true);
+    state.inspection = null;
     state.pending = true;
     notice('');
     try {
@@ -237,6 +258,11 @@ function composer(draft, disabled) {
         setGender(chip, state.snapshot?.avatarGenders?.[name]);
         targets.append(chip);
     }
+    if (!state.snapshot?.people.length) {
+        const load = loadSceneButton(disabled, '加载场景');
+        load.classList.add('story-sidecar__chip');
+        targets.prepend(load);
+    }
     targets.append(targetButton('指定…', '手动指定人物', draft.showManual, () => {
         draft.showManual = !draft.showManual;
         render();
@@ -331,7 +357,7 @@ function renderContext() {
     inspector.id = 'story-sidecar-context';
     inspector.setAttribute('aria-label', '已读取的资料');
     const tools = element('div', 'story-sidecar__inspector-tools');
-    tools.append(button('重新读取', () => void inspect(), state.pending));
+    tools.append(loadSceneButton(state.pending || state.busy));
     inspector.append(tools);
     const snapshot = state.snapshot;
     if (!snapshot) return inspector;
