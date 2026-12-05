@@ -11,7 +11,7 @@ root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
-const { dialog: appearance, defaultStyle, generation } = createAppearance(root);
+const { dialog: appearance, defaultStyle, generation } = createAppearance(root, host);
 let queued = false;
 let bound = false;
 let observedChat = null;

@@ -1,4 +1,5 @@
-import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, storyScene, storyText } from './core.js';
+import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, latestFloor, storyScene, storyText } from './core.js';
+import { chronicleMemory } from './memory.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -6,6 +7,7 @@ export function createHost(window) {
     const chat = () => context()?.chat ?? [];
     const scope = () => String(context()?.getCurrentChatId?.() ?? context()?.chatId ?? '');
     const threads = () => context()?.chatMetadata?.[STORE]?.threads ?? {};
+    const memoryScopes = new WeakMap();
     let removePrompt;
     let sideRequest = false;
 
@@ -96,6 +98,44 @@ export function createHost(window) {
         return { prose, playerNames };
     }
 
+    function addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx) {
+        const database = window.AutoCardUpdaterAPI;
+        if (typeof database?.exportTableAsJson !== 'function') return;
+        if (target.floor !== latestFloor(rows)) {
+            snapshot.notices.push('正在回看旧楼，数据库的当前资料仅用于最新楼。');
+            return;
+        }
+        try {
+            if (typeof database.getTableHistoryContext === 'function') {
+                const source = database.getTableHistoryContext();
+                const id = value => String(value ?? '').replace(/\.jsonl$/i, '');
+                if (!source || id(source.chatId) !== id(target.id)
+                    || (source.characterId != null && ctx.characterId != null && String(source.characterId) !== String(ctx.characterId))) {
+                    snapshot.notices.push('数据库尚未就绪，当前使用本楼已有资料。');
+                    return;
+                }
+            }
+            const tables = database.exportTableAsJson();
+            if (!tables || typeof tables !== 'object') return;
+            const memoryScope = JSON.stringify([ctx.characterId ?? null, target.id]);
+            if (memoryScopes.has(tables) && memoryScopes.get(tables) !== memoryScope) {
+                snapshot.notices.push('数据库尚未切换到当前存档，当前使用本楼已有资料。');
+                return;
+            }
+            const memory = chronicleMemory({
+                tables, chat: rows, floor: target.floor, entries,
+                targets: targets.length ? targets : snapshot.people.map(person => person.name),
+                query, scene: [snapshot.scene.place, ...excerptAt(target.floor)].filter(Boolean).join('\n'),
+            });
+            if (memory.length) {
+                memoryScopes.set(tables, memoryScope);
+                snapshot.sections.push(...memory);
+            }
+        } catch {
+            snapshot.notices.push('数据库资料暂未读取到，当前使用本楼已有资料。');
+        }
+    }
+
     async function read(target, targets = [], query = '') {
         if (!same(target)) throw new Error('当前楼层已变化。');
         const ctx = context();
@@ -140,10 +180,13 @@ export function createHost(window) {
         }
         const cached = threads()[target.key]?.aiPeople;
         const aiPeople = Array.isArray(cached) ? cached.filter(name => typeof name === 'string' && name.trim()) : [];
-        return buildSnapshot({
-            card, persona, chat: chat(), floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
+        const rows = chat();
+        const snapshot = buildSnapshot({
+            card, persona, chat: rows, floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
             aiPeople, ...variables,
         });
+        addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx);
+        return snapshot;
     }
 
     async function generate(messages, maxTokens = 1050, customApi = {}) {
@@ -174,6 +217,27 @@ export function createHost(window) {
         }
     }
 
+    async function listModels({ apiurl, key }) {
+        const api = helper();
+        if (typeof api?.getModelList !== 'function') throw new Error('当前酒馆助手未提供模型列表接口。');
+        let timer;
+        try {
+            const timeout = new Promise((_, reject) => {
+                timer = window.setTimeout(() => reject(new Error('模型列表请求超时。')), 20000);
+            });
+            return await Promise.race([Promise.resolve(api.getModelList({ apiurl, key })), timeout]);
+        } finally {
+            window.clearTimeout(timer);
+        }
+    }
+
+    async function testApi(config) {
+        const result = await generate([{ role: 'user', content: '这是一次连接测试。请只回复 SIDECAR_OK。' }], 256, config);
+        const text = typeof result === 'string' ? result : result?.text || result?.content;
+        if (typeof text !== 'string' || !text.trim()) throw new Error('接口没有返回任何测试文本。');
+        return /\bSIDECAR_OK\b/.test(text);
+    }
+
     function clearHandoff() {
         removePrompt?.();
         removePrompt = undefined;
@@ -193,6 +257,6 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, recognitionScene, read, generate, onGeneration, clearHandoff,
+    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, clearHandoff,
         isSideRequest: () => sideRequest };
 }

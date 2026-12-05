@@ -13,7 +13,7 @@ const fontSize = { min: 10, max: 28, initial: 14 };
 const defaultBackground = '#ededed';
 const isColor = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
 
-export function createAppearance(root) {
+export function createAppearance(root, operations) {
     let saved;
     try {
         saved = JSON.parse(window.localStorage.getItem(storageKey));
@@ -33,8 +33,32 @@ export function createAppearance(root) {
     form.method = 'dialog';
     const fields = document.createElement('div');
     fields.className = 'story-sidecar__settings-fields';
-    const generation = createGenerationSettings(saved?.generation);
-    fields.append(...generation.sections);
+    const tabs = document.createElement('div');
+    tabs.className = 'story-sidecar__settings-tabs';
+    tabs.setAttribute('role', 'group');
+    tabs.setAttribute('aria-label', '设置分类');
+    const pages = ['对话与 API', '外观'].map(label => {
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = label;
+        toggle.className = 'story-sidecar__button';
+        const panel = document.createElement('div');
+        panel.className = 'story-sidecar__settings-panel';
+        panel.setAttribute('aria-label', label);
+        toggle.addEventListener('click', () => selectPanel(panel));
+        tabs.append(toggle);
+        fields.append(panel);
+        return { toggle, panel };
+    });
+    function selectPanel(selected) {
+        for (const { toggle, panel } of pages) {
+            panel.hidden = panel !== selected;
+            toggle.setAttribute('aria-pressed', String(panel === selected));
+        }
+    }
+    const [conversationPage, displayPage] = pages.map(page => page.panel);
+    const generation = createGenerationSettings(saved?.generation, operations);
+    selectPanel(conversationPage);
 
     const expressionRow = document.createElement('div');
     expressionRow.className = 'story-sidecar__setting-expression';
@@ -52,7 +76,7 @@ export function createAppearance(root) {
     help.id = 'story-sidecar-expression-help';
     help.textContent = '轻修原意保留你的用词和动作，只顺一下句子。情境润色让措辞和节奏更贴近场景，保留你的意图。用于新写的句子。';
     expressionRow.append(expressionLabel, help);
-    fields.append(expressionRow);
+    conversationPage.append(expressionRow, ...generation.sections);
 
     const rows = typography.map(({ key, label, color }) => {
         const row = document.createElement('div');
@@ -76,7 +100,7 @@ export function createAppearance(root) {
         colorInput.value = isColor(saved?.[key]?.color) ? saved[key].color : color;
         colorInput.setAttribute('aria-label', `${label}颜色`);
         row.append(name, sizeField, colorInput);
-        fields.append(row);
+        displayPage.append(row);
         return { key, sizeInput, colorInput };
     });
 
@@ -89,7 +113,7 @@ export function createAppearance(root) {
     background.defaultValue = defaultBackground;
     background.value = isColor(saved?.background) ? saved.background : defaultBackground;
     backgroundRow.append(backgroundLabel, background);
-    fields.append(backgroundRow);
+    displayPage.append(backgroundRow);
 
     const heightRow = document.createElement('label');
     heightRow.className = 'story-sidecar__setting-height';
@@ -104,7 +128,7 @@ export function createAppearance(root) {
     slider.setAttribute('aria-label', '对话框高度占屏幕的百分比');
     const percentage = document.createElement('output');
     heightRow.append(heightLabel, slider, percentage);
-    fields.append(heightRow);
+    displayPage.append(heightRow);
 
     function apply() {
         percentage.textContent = `${slider.value}%`;
@@ -117,7 +141,7 @@ export function createAppearance(root) {
     }
 
     function persist() {
-        if (!form.checkValidity()) return;
+        if (form.querySelector(':invalid')) return;
         const value = Object.fromEntries(rows.map(({ key, sizeInput, colorInput }) => [
             key, { size: sizeInput.valueAsNumber, color: colorInput.value },
         ]));
@@ -140,7 +164,7 @@ export function createAppearance(root) {
     reset.textContent = '恢复默认';
     reset.addEventListener('click', () => {
         form.reset();
-        generation.sync();
+        generation.resetProviderStatus();
         apply();
         persist();
     });
@@ -149,13 +173,19 @@ export function createAppearance(root) {
     done.className = 'story-sidecar__button story-sidecar__send';
     done.textContent = '完成';
     footer.append(reset, done);
-    form.append(title, fields, footer);
+    form.append(title, tabs, fields, footer);
     form.addEventListener('input', apply);
     form.addEventListener('change', () => {
         generation.sync();
         persist();
     });
     form.addEventListener('submit', persist);
+    form.addEventListener('invalid', event => {
+        const group = event.target.closest('details');
+        if (group) group.open = true;
+        if (conversationPage.contains(event.target)) selectPanel(conversationPage);
+        else if (displayPage.contains(event.target)) selectPanel(displayPage);
+    }, true);
     dialog.append(form);
     root.append(dialog);
     apply();
