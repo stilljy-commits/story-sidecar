@@ -146,7 +146,7 @@ export function createHost(window) {
         });
     }
 
-    async function generate(messages, maxTokens = 1050) {
+    async function generate(messages, maxTokens = 1050, customApi = {}) {
         const api = helper();
         if (typeof api?.generateRaw !== 'function') throw new Error('请启用酒馆助手，并在酒馆里连接聊天补全 API。');
         if (sideRequest) throw new Error('已有一条楼内对话在生成。');
@@ -165,7 +165,7 @@ export function createHost(window) {
                 should_silence: true,
                 should_stream: false,
                 max_chat_history: 0,
-                custom_api: { max_tokens: maxTokens },
+                custom_api: { ...customApi, max_tokens: maxTokens },
                 ordered_prompts: messages,
             })]);
         } finally {

@@ -11,7 +11,7 @@ root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
-const { dialog: appearance, defaultStyle } = createAppearance(root);
+const { dialog: appearance, defaultStyle, generation } = createAppearance(root);
 let queued = false;
 let bound = false;
 let observedChat = null;
@@ -82,7 +82,7 @@ async function inspect(kind = 'auto') {
         const reused = kind === 'ai' && Array.isArray(currentRecord().aiPeople);
         if (kind === 'ai' && !reused) {
             const scene = host.recognitionScene(target);
-            const answer = await host.generate(sceneCastPrompts(scene), 1050);
+            const answer = await host.generate(sceneCastPrompts(scene), 1050, generation.getApi());
             if (!isCurrent() || !host.same(target)) return;
             const aiPeople = parseSceneCast(answer, scene);
             await host.update(target, record => ({ ...record, aiPeople }));
@@ -166,7 +166,11 @@ async function send() {
                 audience: { mode: line.mode, names: line.mode === 'all' ? present : line.names } };
         });
         const tokens = Math.min(8000, 1050 + lines.slice(1).reduce((sum, line) => sum + 180 + line.text.length, 0));
-        const answer = await host.generate(dialoguePrompts(snapshot, present, currentRecord().turns, lines), tokens);
+        const customApi = generation.getApi();
+        const preface = await generation.getPrompt();
+        if (!host.same(target) || state.busy || latestFloor(host.chat()) !== target.floor) throw new Error('正文已变化。草稿已保留。');
+        const prompts = dialoguePrompts(snapshot, present, currentRecord().turns, lines, preface);
+        const answer = await host.generate(prompts, tokens, customApi);
         const turns = parseRound(answer, present, lines);
         if (!host.same(target) || latestFloor(host.chat()) !== target.floor) throw new Error('楼层已变化。草稿保留在原楼。');
         const reveal = { target, count: currentRecord().turns.length, actionOnly: false, playing: false };

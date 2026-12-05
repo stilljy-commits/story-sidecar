@@ -390,7 +390,7 @@ function lastRoundStart(turns) {
     return Number.isInteger(round) ? turns.findIndex(turn => turn.round === round) : turns.length;
 }
 
-export function dialoguePrompts(snapshot, present, turns, lines) {
+export function dialoguePrompts(snapshot, present, turns, lines, preface = '') {
     const references = snapshot.sections.map(({ title, value }) => `【${title}】\n${value}`).join('\n\n');
     const history = turns.slice(Math.min(Math.max(0, turns.length - 18), lastRoundStart(turns))).map(turn => turnText(turn, true)).join('\n');
     const input = lines.map(({ audience, style, text }, index) => ({
@@ -400,8 +400,9 @@ export function dialoguePrompts(snapshot, present, turns, lines) {
         我的输入: text,
     }));
     return [
+        ...(preface ? [{ role: 'system', content: preface }] : []),
         { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。
-玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
+${preface ? '附加提示词用于角色表达。本轮场景是面对面交流，输出按下方楼内对话 JSON 规则。\n' : ''}玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
 轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。玩家只写动作或明确表示沉默时，将该动作或沉默写入 action，text 留空。
 根据人物的性格、彼此关系和当下情境，决定谁参与、谁先开口、谁保持沉默。对话目标表示玩家主要把话说给谁听。无目标时，玩家是在现场自言自语。每个角色按自己知道的事，以及此刻实际听见或看见的内容作出反应，留意小声说话等情境。无需逐一给在场人物安排发言或动作，与当前交流关系不大的人可以略过。允许只有动作，也允许无人回应。
 在场角色可以直接彼此说话，也可以接续另一名角色刚说的话。角色可以沿着话头说一点自己在意的事，或主动提起与眼下处境有关的话题、问一句自己真想知道的事。自然答完也可以停下。有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色间的互动一轮最多 3 条，在自然停顿处把话交回玩家。角色可以提出下一步，由玩家决定是否行动。

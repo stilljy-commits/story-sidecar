@@ -1,3 +1,5 @@
+import { createGenerationSettings } from './generation.js';
+
 const storageKey = 'story_sidecar_appearance_v1';
 const typography = [
     { key: 'excerpt', label: '前文摘录', color: '#25262a' },
@@ -31,6 +33,8 @@ export function createAppearance(root) {
     form.method = 'dialog';
     const fields = document.createElement('div');
     fields.className = 'story-sidecar__settings-fields';
+    const generation = createGenerationSettings(saved?.generation);
+    fields.append(...generation.sections);
 
     const expressionRow = document.createElement('div');
     expressionRow.className = 'story-sidecar__setting-expression';
@@ -121,6 +125,7 @@ export function createAppearance(root) {
         value.height = slider.valueAsNumber;
         value.background = background.value;
         value.style = mode.value;
+        value.generation = generation.preferences();
         try {
             window.localStorage.setItem(storageKey, JSON.stringify(value));
         } catch {
@@ -135,6 +140,7 @@ export function createAppearance(root) {
     reset.textContent = '恢复默认';
     reset.addEventListener('click', () => {
         form.reset();
+        generation.sync();
         apply();
         persist();
     });
@@ -145,10 +151,13 @@ export function createAppearance(root) {
     footer.append(reset, done);
     form.append(title, fields, footer);
     form.addEventListener('input', apply);
-    form.addEventListener('change', persist);
+    form.addEventListener('change', () => {
+        generation.sync();
+        persist();
+    });
     form.addEventListener('submit', persist);
     dialog.append(form);
     root.append(dialog);
     apply();
-    return { dialog, defaultStyle: () => mode.value };
+    return { dialog, defaultStyle: () => mode.value, generation };
 }

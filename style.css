@@ -420,6 +420,34 @@
 .story-sidecar__settings::backdrop { background: #15151a55; }
 .story-sidecar__settings h2 { margin: 0; padding: 0.95rem 1rem 0.55rem; font-size: 1.15rem; }
 .story-sidecar__settings-fields { padding-inline: 1rem; }
+.story-sidecar__setting-generation {
+    border-top: 1px solid var(--sidecar-line);
+    padding-block: 0.5rem;
+}
+.story-sidecar__setting-generation summary { cursor: pointer; font-weight: 650; }
+.story-sidecar__setting-generation label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-block: 0.4rem;
+}
+.story-sidecar__setting-generation label > :is(input:not([type="checkbox"]), select) {
+    flex: 0 1 65%;
+    min-width: 0;
+}
+.story-sidecar__setting-generation :is(input:not([type="checkbox"]), textarea) {
+    box-sizing: border-box;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--sidecar-line);
+    border-radius: 0.4rem;
+    background: var(--sidecar-paper);
+    color: var(--sidecar-ink);
+    font: inherit;
+}
+.story-sidecar__setting-generation textarea { width: 100%; resize: vertical; }
+.story-sidecar__setting-generation :is(textarea, div, p)[hidden] { display: none; }
+.story-sidecar__setting-generation p { margin: 0.25rem 0 0; font-size: 0.82rem; line-height: 1.5; }
 .story-sidecar__setting-expression p {
     margin: 0 0 0.68rem;
     font-size: 0.82rem;
