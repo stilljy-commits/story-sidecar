@@ -1,4 +1,4 @@
-import { audienceLabel, dialoguePrompts, latestFloor, parseRound } from './core.js';
+import { audienceLabel, dialoguePrompts, latestFloor, parseRound, splitSpokenAction } from './core.js';
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
 
@@ -242,13 +242,13 @@ function composer(draft, disabled) {
         render();
         if (draft.showManual) panelBody.querySelector('.story-sidecar__manual-input')?.focus();
     }));
-    const mode = element('select', 'story-sidecar__select story-sidecar__mode');
-    mode.setAttribute('aria-label', '玩家表达方式');
-    mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
-    mode.value = line.style;
-    mode.disabled = disabled;
-    mode.addEventListener('change', () => { line.style = mode.value; });
-    box.append(targets, mode);
+    const nextButton = button('＋ 下一句', () => {
+        if (!line.text.trim()) return;
+        if (draft.lines.at(-1).text.trim()) draft.lines.push(newLine(line.style));
+        editLine(draft, draft.lines.length - 1);
+    });
+    nextButton.classList.add('story-sidecar__next');
+    box.append(targets, nextButton);
     if (draft.showManual) {
         const manual = element('div', 'story-sidecar__manual');
         const name = element('input', 'story-sidecar__manual-input');
@@ -287,13 +287,6 @@ function composer(draft, disabled) {
         event.preventDefault();
         void send();
     });
-    const buttons = element('div', 'story-sidecar__send-actions');
-    const nextButton = button('＋ 下一句', () => {
-        if (!line.text.trim()) return;
-        if (draft.lines.at(-1).text.trim()) draft.lines.push(newLine(line.style));
-        editLine(draft, draft.lines.length - 1);
-    });
-    nextButton.classList.add('story-sidecar__next');
     const sendButton = button('发送', () => void send());
     sendButton.classList.add('story-sidecar__send');
     const syncButtons = () => {
@@ -307,8 +300,7 @@ function composer(draft, disabled) {
         syncButtons();
     });
     syncButtons();
-    buttons.append(nextButton, sendButton);
-    box.append(input, buttons);
+    box.append(input, sendButton);
     return box;
 }
 
@@ -368,6 +360,7 @@ function render() {
     const waiting = !readOnly && state.pending && !reveal?.playing;
     const oldTranscript = panelBody.querySelector('.story-sidecar__transcript');
     const transcriptScroll = oldTranscript?.scrollTop ?? 0;
+    const wasAtBottom = oldTranscript && oldTranscript.scrollHeight - oldTranscript.clientHeight - transcriptScroll <= 4;
     const inspectorScroll = panelBody.querySelector('.story-sidecar__inspector')?.scrollTop ?? 0;
     const targetsScroll = panelBody.querySelector('.story-sidecar__targets')?.scrollLeft ?? 0;
     const focused = document.activeElement;
@@ -392,7 +385,18 @@ function render() {
     const settings = button('设置', () => appearance.showModal());
     settings.setAttribute('aria-haspopup', 'dialog');
     const close = button('收起', () => { state.target = null; refresh(); }, state.pending);
-    toolbar.append(contextButton, settings, close);
+    toolbar.append(contextButton);
+    if (!readOnly) {
+        const activeLine = draft.lines[draft.active];
+        const mode = element('select', 'story-sidecar__select story-sidecar__mode');
+        mode.setAttribute('aria-label', '玩家表达方式');
+        mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
+        mode.value = activeLine.style;
+        mode.disabled = state.pending || state.busy;
+        mode.addEventListener('change', () => { activeLine.style = mode.value; });
+        toolbar.append(mode);
+    }
+    toolbar.append(settings, close);
     header.append(toolbar);
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');
@@ -416,9 +420,10 @@ function render() {
         avatar.setAttribute('aria-hidden', 'true');
         line.append(avatar);
         line.append(element('span', 'story-sidecar__speaker', own ? `我${label ? ` · ${label}` : ''}` : label));
-        if (turn.action) line.append(element('p', 'story-sidecar__action', turn.action));
-        if (turn.text && !(reveal?.actionOnly && index === turns.length - 1)) {
-            line.append(element('div', 'story-sidecar__bubble story-sidecar__text', turn.text));
+        const { action, text } = splitSpokenAction(turn.action, turn.text);
+        if (action) line.append(element('p', 'story-sidecar__action', action));
+        if (text && !(reveal?.actionOnly && index === turns.length - 1)) {
+            line.append(element('div', 'story-sidecar__bubble story-sidecar__text', text));
         }
         transcript.append(line);
     }
@@ -444,7 +449,8 @@ function render() {
     }
     panelBody.replaceChildren(...contents);
     if (oldTranscript?.dataset.anchor === transcript.dataset.anchor) {
-        transcript.scrollTop = oldTranscript.dataset.progress === transcript.dataset.progress ? transcriptScroll : transcript.scrollHeight;
+        const newContent = oldTranscript.dataset.progress !== transcript.dataset.progress;
+        transcript.scrollTop = wasAtBottom || newContent ? transcript.scrollHeight : transcriptScroll;
     }
     if (inspector) inspector.scrollTop = inspectorScroll;
     const targets = panelBody.querySelector('.story-sidecar__targets');

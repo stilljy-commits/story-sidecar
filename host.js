@@ -57,7 +57,12 @@ export function createHost(window) {
 
     function floorVariables(row, floor, notices = []) {
         const savedVariables = row?.variables;
-        const fallback = Array.isArray(savedVariables) ? savedVariables[row.swipe_id ?? 0] : savedVariables;
+        const swipe = row?.swipe_id ?? 0;
+        const fallback = [
+            Array.isArray(savedVariables) ? savedVariables[swipe] : savedVariables,
+            row?.swipe_info?.[swipe]?.extra?.variables,
+            row?.extra?.variables,
+        ].find(data => data?.stat_data);
         let variables;
         try {
             const settings = { type: 'message', message_id: floor };

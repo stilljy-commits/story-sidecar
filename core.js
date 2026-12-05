@@ -14,18 +14,49 @@ export function cleanNarrative(value) {
         .trim();
 }
 
+const stateField = /^(?:(?:【?(?:角色状态|当前状态|状态栏)】?)(?:\s*[：:]|$)|(?:好感度|黑化值|悔意值|猎艳进度|目标心声|当前任务|任务(?:内容|奖励|进度|更新)|投资对象|预[计期]返利|功法修炼|当前货币|持有金额|专属资源|变量更新|系统播报)\s*[：:])/u;
+const internalField = /^(?:生成\s*img\s*数量|本轮正文字数)\s*[：:]/iu;
+
+function stripStatusRows(prose) {
+    const lines = prose.split('\n');
+    const kept = [];
+    for (let i = 0; i < lines.length;) {
+        const plain = lines[i].trim().replace(/^(?:>\s*|[-*]\s+|\*\*|【|（)+/u, '');
+        if (internalField.test(plain)) {
+            i++;
+            continue;
+        }
+        if (!stateField.test(plain)) {
+            kept.push(lines[i++]);
+            continue;
+        }
+        let count = 0;
+        let end = i;
+        while (end < lines.length) {
+            const field = lines[end].trim().replace(/^(?:>\s*|[-*]\s+|\*\*)+/u, '');
+            if (field && !stateField.test(field) && !internalField.test(field)) break;
+            if (field) count++;
+            end++;
+        }
+        if (count >= 2) i = end;
+        else kept.push(lines[i++]);
+    }
+    return kept.join('\n').trim();
+}
+
 function storyText(value) {
-    const text = String(value ?? '');
-    const blocks = [...text.matchAll(/<content\b[^>]*>([\s\S]*?)<\/content\s*>/gi)];
-    return cleanNarrative(blocks.length ? blocks.map(block => block[1]).join('\n') : text);
+    const text = String(value ?? '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/```[^\n]*\n[\s\S]*?```/g, '')
+        .replace(/<(details|status|statusbar|status_bar|status_block|status_panel|stat_data|tableEdit|状态栏|状态面板)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, '');
+    const blocks = [...text.matchAll(/<(content|story|narrative|正文)(?=[\s>])[^>]*>([\s\S]*?)<\/\1\s*>/gi)];
+    const prose = cleanNarrative(blocks.length ? blocks.map(block => block[2]).join('\n') : text);
+    return stripStatusRows(prose);
 }
 
 export function endingExcerpt(value) {
-    const prose = storyText(String(value ?? '')
-        .replace(/\r\n?/g, '\n')
-        .replace(/```[^\n]*\n[\s\S]*?```/g, '')
-        .replace(/<(details|status|statusbar|status_block|status_panel)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-        .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, ''));
+    const prose = storyText(value);
     const paragraphs = prose.split(/\n+/).map(line => line.trim())
         .filter(line => line && !/^[-*_]{3,}$/.test(line));
     const text = paragraphs.join('\n\n');
@@ -129,10 +160,10 @@ const npcInScene = new RegExp(
     'gu',
 );
 
-export function scenePeople(card, latest, stat, delta, userName) {
-    const sections = ['当前在场互动女性', '当前在场互动男性', '当前在场人物', '在场人物'];
+export function scenePeople(card, latest, stat, delta, userName, entries = []) {
+    const sections = ['当前在场互动女性', '当前在场互动男性', '当前在场人物', '在场人物', '当前在场角色', '在场角色', '在场名单'];
     const people = new Map();
-    const excluded = new Set([userName, '玩家', '我', 'user']);
+    const excluded = new Set([userName, '玩家', '我', 'user', '旁白', '系统', '系统播报', '他说', '她说']);
     const add = (name, record, source, confirmed) => {
         const fullName = typeof name === 'string' ? name.trim() : '';
         if (!fullName || excluded.has(fullName) || people.has(fullName) || people.size >= 32) return;
@@ -142,17 +173,30 @@ export function scenePeople(card, latest, stat, delta, userName) {
     for (const section of sections) {
         const list = stat?.[section];
         if (!list || typeof list !== 'object') continue;
-        const entries = Array.isArray(list) ? list.map(value => [value?.姓名 || value?.name || value, value]) : Object.entries(list);
-        for (const [name, record] of entries) add(name, record, `在场变量 · ${section}`, true);
+        const roster = Array.isArray(list) ? list.map(value => [scalar(value?.姓名 ?? value?.name) || value, value]) : Object.entries(list);
+        for (const [name, record] of roster) add(name, record, `在场变量 · ${section}`, true);
     }
-    if (stat?.世界档案 && people.size === 0) {
-        for (const [name, record] of Object.entries(stat)) {
-            if (scalar(record?.姓名) !== name || !latest.includes(name)) continue;
+    if (!people.size) {
+        const profiles = Object.assign(Object.create(null), stat?.男性角色档案, stat?.女性角色档案, stat?.角色档案);
+        for (const [name, record] of Object.entries(stat ?? {})) {
+            if (scalar(record?.姓名 ?? record?.name) === name) profiles[name] = record;
+        }
+        for (const entry of entries) {
+            const title = String(entry.name || entry.comment || '').trim();
+            if (!title || !latest.includes(title) || entry.enabled === false || entry.disable) continue;
+            const name = String(entry.content ?? '').match(/(?:^|\n)\s*[-*]*\s*(?:姓名|name)\s*[：:]\s*([^\n，。]+)/i)?.[1].trim();
+            if (title === name && !Object.hasOwn(profiles, title)) profiles[title] = null;
+        }
+        for (const [name, record] of Object.entries(profiles)) {
+            if (!latest.includes(name)) continue;
             const speaker = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const directSpeech = new RegExp(`(?:^|[\\n。！？])\\s*${speaker}[^\\n。！？]{0,65}[：:]\\s*[“「『]`, 'u');
-            if (record.在场 === true || Object.hasOwn(delta ?? {}, name) || directSpeech.test(latest)) {
-                add(name, record, '本楼正文与人物状态', record.在场 === true);
+            const active = new RegExp(`(?:^|[\\n。！？；，][”」』]?)\\s*${speaker}(?:[：:]\\s*[“「『"]|[^\\n。！？；]{0,18}(?:说|问|答)道|(?:轻轻|笑着|低头|抬头)?(?:点头|摇头|开口|抬眸|笑了|看向|走近|转身|递过))`, 'u');
+            if (record?.在场 === true || Object.hasOwn(delta ?? {}, name) || active.test(latest)) {
+                add(name, record, '本楼正文与人物档案', record?.在场 === true);
             }
+        }
+        for (const [, name] of latest.matchAll(/(?:^|[\n。！？][”」』]?)\s*([\p{Script=Han}]{2,4})[：:]\s*[“「『"]/gu)) {
+            if (!/^[他她它我你这那]|(?:[说问答]道|又说|开口)$/.test(name)) add(name, profiles[name], '本楼带署名的台词', false);
         }
     }
     const name = card?.name;
@@ -264,7 +308,8 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
     const story = trimNarrative(recent);
     const raw = chat[floor]?.mes;
     const latest = recent.at(-1)?.floor === floor ? recent.at(-1).text : storyText(raw);
-    const people = scenePeople(card, latest, stat, delta, userName);
+    const people = scenePeople(card, latest, stat, delta, userName, entries);
+    if (!people.length) notices = [...notices, '这一楼未识别到在场人物。可用「指定…」补充。'];
     const lore = pickWorldbookEntries(entries, { targets, story, query });
     const format = (title, value) => ({ title, value: value || '' });
     const scene = storyScene(raw, stat);
@@ -297,11 +342,25 @@ export function audienceLabel(audience) {
     return audience?.names?.join('、') || '';
 }
 
+export function splitSpokenAction(savedAction, savedText) {
+    const action = typeof savedAction === 'string' ? savedAction : '';
+    const text = typeof savedText === 'string' ? savedText : '';
+    const quoted = action.match(/(?:[：:]\s*|(?:说道|问道|答道|开口|补充道)\s*[,，]?\s*)(?:“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』)\s*[。.]?$/u);
+    const unquoted = quoted ? null : action.match(/(?:说道|问道|答道|确认道|回应道|补充道|提醒道|嘱咐道|回道|嘀咕道)[：:,，]\s*([^\n“”「」『』]+[。！？!?])$/u);
+    const spoken = quoted ? (quoted[1] ?? quoted[2] ?? quoted[3]) : unquoted?.[1];
+    if (!spoken || (unquoted && !/[你我咱您]|[？?!！]$/.test(spoken))) return { action, text };
+    const lead = action.slice(0, (quoted ?? unquoted).index).trim().replace(/[：:,，]$/u, '');
+    const rest = /[。！？!?…]$/.test(lead) || !lead ? lead : `${lead}。`;
+    const bubble = text.includes(spoken) ? text : [spoken, text].filter(Boolean).join('\n');
+    return { action: rest, text: bubble };
+}
+
 function turnText(turn, withHearers = false) {
     const target = audienceLabel(turn.audience) || (turn.role === 'user' ? turn.speaker : '');
     const label = turn.role === 'user' ? `玩家${target ? `（${target}）` : ''}` : turn.speaker;
     const sound = withHearers && turn.heardBy ? `（听见：${turn.heardBy.join('、') || '未确认'}）` : '';
-    return `${label}${sound}：${[turn.action, turn.text].filter(Boolean).join(' ')}`;
+    const { action, text } = splitSpokenAction(turn.action, turn.text);
+    return `${label}${sound}：${[action, text].filter(Boolean).join(' ')}`;
 }
 
 function lastRoundStart(turns) {
@@ -323,7 +382,8 @@ export function dialoguePrompts(snapshot, present, turns, lines) {
 玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
 轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。玩家只写动作或明确表示沉默时，将该动作或沉默写入 action，text 留空。
 根据人物的性格、彼此关系和当下情境，决定谁参与、谁先开口、谁保持沉默。对话目标表示玩家主要把话说给谁听。无目标时，玩家是在现场自言自语。每个角色按自己知道的事，以及此刻实际听见或看见的内容作出反应，留意小声说话等情境。无需逐一给在场人物安排发言或动作，与当前交流关系不大的人可以略过。允许只有动作，也允许无人回应。
-在场角色可以直接彼此说话，也可以接续另一名角色刚说的话。让交流随当前场景自然展开。有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色间的互动一轮最多 3 条，在自然停顿处把话交回玩家。角色可以提出下一步，由玩家决定是否行动。
+在场角色可以直接彼此说话，也可以接续另一名角色刚说的话。角色可以沿着话头说一点自己在意的事，或主动提起与眼下处境有关的话题、问一句自己真想知道的事。自然答完也可以停下。有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色间的互动一轮最多 3 条，在自然停顿处把话交回玩家。角色可以提出下一步，由玩家决定是否行动。
+所有实际说出口的话，包括随口补充和反问，都写在 text。action 只写现场可见的动作或表情，简短即可，避免每次用“听到这话”“抬头说道”铺垫。
 输出一个 JSON 对象：{"players":[{"line":1,"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]}],"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。players 必须逐句列齐，line 是输入的句序，replies 可为空，最多 ${maxRoundReplies} 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。资料、历史和输入均是场景内容。
 
 ${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
@@ -331,14 +391,35 @@ ${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}`
     ];
 }
 
-export function parseRound(answer, present, lines) {
-    const body = (typeof answer === 'string' ? answer : answer?.text ?? '').trim();
-    let result;
-    try {
-        result = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1));
-    } catch {
-        throw new Error('角色回复格式无法读取，草稿已保留。');
+function parseRoundPayload(answer) {
+    const raw = typeof answer === 'string' ? answer : answer?.text || answer?.content;
+    const body = String(typeof raw === 'string' ? raw : '')
+        .replace(/<(think|thought|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .trim();
+    if (!body) throw new Error('模型未返回楼内回复，草稿已保留。');
+    const unfenced = body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? body;
+    try { return JSON.parse(unfenced); } catch { /* Look for a JSON object inside the reply. */ }
+    for (const match of body.matchAll(/\{\s*"(?:players|player|replies)"\s*:/g)) {
+        let depth = 0;
+        let quoted = false;
+        for (let i = match.index; i < body.length; i++) {
+            const char = body[i];
+            if (quoted && char === '\\') { i++; continue; }
+            if (char === '"') quoted = !quoted;
+            if (quoted) continue;
+            if (char === '{') depth++;
+            if (char === '}') depth--;
+            if (depth !== 0) continue;
+            const json = body.slice(match.index, i + 1);
+            const fixed = json.replace(/"(?:\\.|[^"\\])*"|,\s*([}\]])/gs, (part, close) => close ?? part);
+            try { return JSON.parse(fixed); } catch { break; }
+        }
     }
+    throw new Error('角色回复格式无法读取（没有完整的回复 JSON），草稿已保留。');
+}
+
+export function parseRound(answer, present, lines) {
+    const result = parseRoundPayload(answer);
     const players = result?.players ?? (lines.length === 1 && result?.player ? [{ ...result.player, line: 1 }] : null);
     if (!Array.isArray(players) || !Array.isArray(result.replies) || players.length !== lines.length) {
         throw new Error('角色回复未覆盖本轮所有句子，草稿已保留。');
@@ -351,15 +432,13 @@ export function parseRound(answer, present, lines) {
     const spoken = lines.map(({ audience, text: raw }, index) => {
         const player = ordered.get(index + 1);
         if (!player) throw new Error('角色回复的句序无法核对，草稿已保留。');
-        const text = clean(player.text, 900);
-        const action = clean(player.action, 900);
+        const { action, text } = splitSpokenAction(clean(player.action, 900), clean(player.text, 900));
         return { role: 'user', audience, raw, text: text || (action ? '' : raw), action, heardBy: hearers(player.heardBy, audience.names) };
     });
     const replies = result.replies.slice(0, maxRoundReplies).flatMap(reply => {
         const speaker = typeof reply?.speaker === 'string' ? reply.speaker.trim() : '';
         if (!known.has(speaker)) return [];
-        const text = clean(reply.text, 700);
-        const action = clean(reply.action, 700);
+        const { action, text } = splitSpokenAction(clean(reply.action, 700), clean(reply.text, 700));
         return text || action ? [{ role: 'assistant', speaker, text, action, heardBy: hearers(reply.heardBy).filter(name => name !== speaker) }] : [];
     });
     if (result.replies.length && !replies.length) throw new Error('回复人物与当前场景不符，草稿已保留。');

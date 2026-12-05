@@ -131,8 +131,8 @@
 .story-sidecar__heading { min-width: 0; line-height: 1.25; }
 .story-sidecar__heading-title { font-size: calc(var(--sidecar-text-size) + 3px); font-weight: 700; }
 .story-sidecar__scene { margin-top: 0.26rem; overflow-wrap: anywhere; }
-.story-sidecar__toolbar { display: flex; flex: none; gap: 0.3rem; }
-.story-sidecar__toolbar .story-sidecar__button {
+.story-sidecar__toolbar { display: flex; flex: none; flex-wrap: wrap; justify-content: end; max-width: 100%; gap: 0.3rem; }
+.story-sidecar__toolbar :is(.story-sidecar__button, .story-sidecar__mode) {
     min-height: 1.9rem;
     padding-inline: 0.48rem;
     border-color: var(--sidecar-line);
@@ -147,11 +147,11 @@
     display: flex;
     flex: 0 1 auto;
     flex-direction: column;
-    gap: 0.83rem;
+    gap: 1.05rem;
     min-height: min(4.4rem, 14dvh);
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 0.85rem 0.9rem;
+    padding: 0.85rem 0.9rem 1.1rem;
 }
 .story-sidecar__excerpt {
     flex: none;
@@ -171,6 +171,7 @@
 .story-sidecar__excerpt p { margin: 0; }
 .story-sidecar__line {
     position: relative;
+    flex: none;
     align-self: flex-start;
     max-width: min(89%, 36rem);
     min-width: 0;
@@ -339,9 +340,8 @@
     padding: 0.1rem 0.13rem;
     scrollbar-width: thin;
 }
-.story-sidecar__mode { align-self: start; margin-block-start: 0.1rem; }
+.story-sidecar__next { align-self: start; margin-block-start: 0.1rem; }
 .story-sidecar__manual { display: flex; gap: 0.4rem; align-items: center; }
-.story-sidecar__send-actions { display: grid; grid-template-rows: 1fr 1fr; gap: 0.23rem; }
 .story-sidecar__button, .story-sidecar__select {
     min-height: 1.95rem;
     padding: 0.21rem 0.51rem;
@@ -361,7 +361,11 @@
     font-weight: 680;
 }
 .story-sidecar__send { background: var(--sidecar-control); border-color: var(--sidecar-control); color: #fff; font-weight: 680; }
-.story-sidecar__send-actions .story-sidecar__send { background: var(--sidecar-send); border-color: var(--sidecar-send); }
+.story-sidecar__composer > .story-sidecar__send {
+    min-height: calc(1.95rem * 2 + 0.23rem);
+    background: var(--sidecar-send);
+    border-color: var(--sidecar-send);
+}
 .story-sidecar__button:disabled { cursor: default; opacity: 0.61; }
 .story-sidecar__input, .story-sidecar__manual-input {
     box-sizing: border-box;
