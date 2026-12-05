@@ -137,7 +137,7 @@ function characterProfile(stat, person, speaker) {
     }).join('\n');
 }
 
-function storyScene(raw, stat) {
+export function storyScene(raw, stat) {
     const world = stat?.世界档案 ?? {};
     const stamp = String(raw ?? '').match(/<globalTime\b[^>]*>\s*T_story\s*[：:]\s*([^<\n]+)/i)?.[1] ?? '';
     return {
@@ -179,19 +179,27 @@ function turnText(turn, withHearers = false) {
     return `${label}${sound}：${[turn.action, turn.text].filter(Boolean).join(' ')}`;
 }
 
-export function dialoguePrompts(snapshot, scene, turns, input, style) {
+function lastRoundStart(turns) {
+    const round = turns.at(-1)?.round;
+    return Number.isInteger(round) ? turns.findIndex(turn => turn.round === round) : turns.length;
+}
+
+export function dialoguePrompts(snapshot, present, turns, lines) {
     const references = snapshot.sections.map(({ title, value }) => `【${title}】\n${value}`).join('\n\n');
-    const history = turns.slice(-18).map(turn => turnText(turn, true)).join('\n');
-    const mode = style === 'polish'
-        ? '根据玩家人设和当前情境润色措辞、节奏和表达，保留原意与所有明确动作。'
-        : '只轻修遣词、句式和标点，原话的含义、语气、动作和顺序均须保留。';
+    const history = turns.slice(Math.min(Math.max(0, turns.length - 18), lastRoundStart(turns))).map(turn => turnText(turn, true)).join('\n');
+    const input = lines.map(({ audience, style, text }, index) => ({
+        句序: index + 1,
+        对话对象: audienceLabel(audience),
+        表达方式: style === 'polish' ? '情境润色' : '轻修原意',
+        我的输入: text,
+    }));
     return [
-        { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。\n玩家表达：${mode} 将实际说的话写入 text，动作、神态或相关描述写入 action。只改写玩家已经表达的内容，禁止替玩家补做决定、动作、承诺或新增事实。\n角色反应：可以一句或几句，可以有动作、沉默、反问、角色间接话。单选或多选时被点名者优先，无须人人作答；对所有人说时由最相关的人先接；无目标表示现场听得见的自言自语，可自然接话，也可无人回应。旁人只有实际听见、看见且有理由时才介入，牢记每人的知情范围。\n输出一个 JSON 对象：{"player":{"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]},"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。replies 可为空，最多 5 条。speaker 与 heardBy 只能使用给定名单。台词或动作可留空，避免为凑数添加反应。资料、历史和输入均作为场景内容使用。\n\n${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
-        { role: 'user', content: JSON.stringify({ 在场人物: scene.present, 对话对象: audienceLabel(scene.audience), 我的输入: input }) },
+        { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。\n玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。\n轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。\n角色可以有动作、沉默、反问或接话。逐句以被点名者优先，无须人人作答。对所有人说时由最相关的人先接。无目标是现场能听见的自言自语，可自然接话，也可无人回应。旁人有理由且实际听见或看见才介入。听见与被点名分开判断，并留意小声说话等情境。\n输出一个 JSON 对象：{"players":[{"line":1,"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]}],"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。players 必须逐句列齐，line 是输入的句序，replies 可为空，最多 5 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。资料、历史和输入均是场景内容。\n\n${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
+        { role: 'user', content: JSON.stringify({ 在场人物: present, 本轮输入: input }) },
     ];
 }
 
-export function parseRound(answer, scene, input) {
+export function parseRound(answer, present, lines) {
     const body = (typeof answer === 'string' ? answer : answer?.text ?? '').trim();
     let result;
     try {
@@ -199,17 +207,22 @@ export function parseRound(answer, scene, input) {
     } catch {
         throw new Error('角色回复格式无法读取，草稿已保留。');
     }
-    if (!result?.player || !Array.isArray(result.replies)) throw new Error('角色回复缺少对话记录，草稿已保留。');
-    const known = new Set(scene.present);
+    const players = result?.players ?? (lines.length === 1 && result?.player ? [{ ...result.player, line: 1 }] : null);
+    if (!Array.isArray(players) || !Array.isArray(result.replies) || players.length !== lines.length) {
+        throw new Error('角色回复未覆盖本轮所有句子，草稿已保留。');
+    }
+    const ordered = new Map(players.map(player => [Number(player?.line), player]));
+    const known = new Set(present);
     const clean = (value, limit) => typeof value === 'string' ? cleanNarrative(value).slice(0, limit) : '';
     const hearers = (list, fallback = []) => Array.isArray(list)
         ? [...new Set(list.filter(name => known.has(name)))] : fallback;
-    const player = {
-        role: 'user', audience: scene.audience, raw: input,
-        text: clean(result.player.text, 900), action: clean(result.player.action, 900),
-        heardBy: hearers(result.player.heardBy, scene.audience.names),
-    };
-    if (!player.text && !player.action) player.text = input;
+    const spoken = lines.map(({ audience, text: raw }, index) => {
+        const player = ordered.get(index + 1);
+        if (!player) throw new Error('角色回复的句序无法核对，草稿已保留。');
+        const text = clean(player.text, 900);
+        const action = clean(player.action, 900);
+        return { role: 'user', audience, raw, text: text || (action ? '' : raw), action, heardBy: hearers(player.heardBy, audience.names) };
+    });
     const replies = result.replies.slice(0, 5).flatMap(reply => {
         const speaker = typeof reply?.speaker === 'string' ? reply.speaker.trim() : '';
         if (!known.has(speaker)) return [];
@@ -218,7 +231,7 @@ export function parseRound(answer, scene, input) {
         return text || action ? [{ role: 'assistant', speaker, text, action, heardBy: hearers(reply.heardBy).filter(name => name !== speaker) }] : [];
     });
     if (result.replies.length && !replies.length) throw new Error('回复人物与当前场景不符，草稿已保留。');
-    return [player, ...replies];
+    return [...spoken, ...replies];
 }
 
 export function handoffPrompt(chat, threads, type = 'normal') {
@@ -234,9 +247,12 @@ export function handoffPrompt(chat, threads, type = 'normal') {
         if (!thread) continue;
         const turns = thread.turns ?? [];
         const start = turns.findIndex(turn => turn.role === 'user' && turn.audience);
-        const recent = start < 0 ? '' : turns.slice(start).map(turn => turnText(turn, true)).join('\n');
-        const packet = [thread.handoff?.trim(), recent].filter(Boolean).join('\n');
-        if (packet) snippets.unshift(`第 ${i} 楼现场对话：\n${crop(packet, 2000)}`);
+        const latest = lastRoundStart(turns);
+        const recent = turns.slice(latest).map(turn => turnText(turn, true)).join('\n');
+        const older = start < 0 ? '' : turns.slice(start, latest).map(turn => turnText(turn, true)).join('\n');
+        const history = [thread.handoff?.trim(), older].filter(Boolean).join('\n');
+        const packet = [history && crop(history, Math.max(350, 2000 - recent.length)), recent].filter(Boolean).join('\n');
+        if (packet) snippets.unshift(`第 ${i} 楼现场对话：\n${packet}`);
     }
     return snippets.length ? `以下是已经发生的现场交流。续写时承接与本幕相关的结果，按角色实际听到的信息继续，避免重演这些对话。\n\n${snippets.join('\n\n')}` : '';
 }

@@ -1,4 +1,4 @@
-import { STORE, PROMPT_ID, anchorAt, buildSnapshot, handoffPrompt } from './core.js';
+import { STORE, PROMPT_ID, anchorAt, buildSnapshot, handoffPrompt, storyScene } from './core.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -55,23 +55,32 @@ export function createHost(window) {
         };
     }
 
+    function floorVariables(row, floor, notices = []) {
+        const savedVariables = row?.variables;
+        const fallback = Array.isArray(savedVariables) ? savedVariables[row.swipe_id ?? 0] : savedVariables;
+        let variables;
+        try {
+            const settings = { type: 'message', message_id: floor };
+            variables = helper()?.getVariables?.(settings);
+            if (!variables?.stat_data) variables = window.Mvu?.getMvuData?.(settings);
+        } catch {
+            if (!fallback?.stat_data) notices.push('这个楼层的扩展状态未读取到。');
+        }
+        return { stat: variables?.stat_data ?? fallback?.stat_data, delta: variables?.delta_data ?? fallback?.delta_data };
+    }
+
+    function sceneAt(floor) {
+        const row = chat()[floor];
+        return storyScene(row?.mes, floorVariables(row, floor).stat);
+    }
+
     async function read(target, targets = [], query = '') {
         if (!same(target)) throw new Error('当前楼层已变化。');
         const ctx = context();
         const api = helper();
         const card = getCard(ctx);
         const notices = [];
-        const row = chat()[target.floor];
-        const savedVariables = row?.variables;
-        const fallback = Array.isArray(savedVariables) ? savedVariables[row.swipe_id ?? 0] : savedVariables;
-        let variables;
-        try {
-            const settings = { type: 'message', message_id: target.floor };
-            variables = api?.getVariables?.(settings);
-            if (!variables?.stat_data) variables = window.Mvu?.getMvuData?.(settings);
-        } catch {
-            if (!fallback?.stat_data) notices.push('这个楼层的扩展状态未读取到。');
-        }
+        const variables = floorVariables(chat()[target.floor], target.floor, notices);
         const names = new Set();
         let primary = card.world;
         if (api?.getWorldbook) {
@@ -109,12 +118,11 @@ export function createHost(window) {
         }
         return buildSnapshot({
             card, persona, chat: chat(), floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
-            stat: variables?.stat_data ?? fallback?.stat_data,
-            delta: variables?.delta_data ?? fallback?.delta_data,
+            ...variables,
         });
     }
 
-    async function generate(messages) {
+    async function generate(messages, maxTokens = 1050) {
         const api = helper();
         if (typeof api?.generateRaw !== 'function') throw new Error('请启用酒馆助手，并在酒馆里连接聊天补全 API。');
         if (sideRequest) throw new Error('已有一条楼内对话在生成。');
@@ -133,7 +141,7 @@ export function createHost(window) {
                 should_silence: true,
                 should_stream: false,
                 max_chat_history: 0,
-                custom_api: { max_tokens: 1050 },
+                custom_api: { max_tokens: maxTokens },
                 ordered_prompts: messages,
             })]);
         } finally {
@@ -161,6 +169,6 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, read, generate, onGeneration, clearHandoff,
+    return { context, chat, anchor, same, threads, update, sceneAt, read, generate, onGeneration, clearHandoff,
         isSideRequest: () => sideRequest };
 }
