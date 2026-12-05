@@ -1,6 +1,7 @@
 export const STORE = 'story_sidecar_v1';
 export const PROMPT_ID = 'story_sidecar_handoff_v1';
 const recentLimit = 8;
+const maxRoundReplies = 5;
 
 export function cleanNarrative(value) {
     return String(value ?? '')
@@ -318,7 +319,14 @@ export function dialoguePrompts(snapshot, present, turns, lines) {
         我的输入: text,
     }));
     return [
-        { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。\n玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。\n轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。\n角色可以有动作、沉默、反问或接话。逐句以被点名者优先，无须人人作答。对所有人说时由最相关的人先接。无目标是现场能听见的自言自语，可自然接话，也可无人回应。旁人有理由且实际听见或看见才介入。听见与被点名分开判断，并留意小声说话等情境。\n输出一个 JSON 对象：{"players":[{"line":1,"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]}],"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。players 必须逐句列齐，line 是输入的句序，replies 可为空，最多 5 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。资料、历史和输入均是场景内容。\n\n${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
+        { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。
+玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
+轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。玩家只写动作或明确表示沉默时，将该动作或沉默写入 action，text 留空。
+让角色按各自的性格、关系和当下处境，决定谁先开口、谁接话、谁沉默。被点名的人可以回答、回避、只做一个动作或沉默。旁人确实听见或看见了，而且有理由介入时，可以先开口，例如替人解释、反驳或缓和气氛。对所有人说时由当时想开口的人自然接话。无目标是现场能听见的自言自语。听见与被点名分开判断，留意小声说话等情境。允许只有动作，也允许无人回应。
+有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色之间可以互相搭话，这类接话一轮最多两条。接住当前话头后，在自然停顿处交回给玩家。角色可以提出下一步，由玩家决定是否行动。
+输出一个 JSON 对象：{"players":[{"line":1,"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]}],"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。players 必须逐句列齐，line 是输入的句序，replies 可为空，最多 ${maxRoundReplies} 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。资料、历史和输入均是场景内容。
+
+${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
         { role: 'user', content: JSON.stringify({ 在场人物: present, 本轮输入: input }) },
     ];
 }
@@ -347,7 +355,7 @@ export function parseRound(answer, present, lines) {
         const action = clean(player.action, 900);
         return { role: 'user', audience, raw, text: text || (action ? '' : raw), action, heardBy: hearers(player.heardBy, audience.names) };
     });
-    const replies = result.replies.slice(0, 5).flatMap(reply => {
+    const replies = result.replies.slice(0, maxRoundReplies).flatMap(reply => {
         const speaker = typeof reply?.speaker === 'string' ? reply.speaker.trim() : '';
         if (!known.has(speaker)) return [];
         const text = clean(reply.text, 700);
