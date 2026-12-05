@@ -242,7 +242,13 @@ function composer(draft, disabled) {
         render();
         if (draft.showManual) panelBody.querySelector('.story-sidecar__manual-input')?.focus();
     }));
-    box.append(targets);
+    const mode = element('select', 'story-sidecar__select story-sidecar__mode');
+    mode.setAttribute('aria-label', '玩家表达方式');
+    mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
+    mode.value = line.style;
+    mode.disabled = disabled;
+    mode.addEventListener('change', () => { line.style = mode.value; });
+    box.append(targets, mode);
     if (draft.showManual) {
         const manual = element('div', 'story-sidecar__manual');
         const name = element('input', 'story-sidecar__manual-input');
@@ -269,7 +275,6 @@ function composer(draft, disabled) {
         box.append(manual);
     }
 
-    const row = element('div', 'story-sidecar__input-row');
     const input = element('textarea', 'story-sidecar__input');
     input.setAttribute('aria-label', '你要说的话和动作');
     input.placeholder = '说一句话，也可以写下你的动作…';
@@ -282,12 +287,6 @@ function composer(draft, disabled) {
         event.preventDefault();
         void send();
     });
-    const mode = element('select', 'story-sidecar__select');
-    mode.setAttribute('aria-label', '玩家表达方式');
-    mode.append(new Option('轻修原意', 'light'), new Option('情境润色', 'polish'));
-    mode.value = line.style;
-    mode.disabled = disabled;
-    mode.addEventListener('change', () => { line.style = mode.value; });
     const buttons = element('div', 'story-sidecar__send-actions');
     const nextButton = button('＋ 下一句', () => {
         if (!line.text.trim()) return;
@@ -308,9 +307,8 @@ function composer(draft, disabled) {
         syncButtons();
     });
     syncButtons();
-    buttons.append(mode, nextButton, sendButton);
-    row.append(input, buttons);
-    box.append(row);
+    buttons.append(nextButton, sendButton);
+    box.append(input, buttons);
     return box;
 }
 
