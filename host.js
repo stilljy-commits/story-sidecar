@@ -1,4 +1,4 @@
-import { STORE, PROMPT_ID, anchorAt, buildSnapshot, handoffPrompt, storyScene } from './core.js';
+import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, storyScene } from './core.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -72,6 +72,11 @@ export function createHost(window) {
     function sceneAt(floor) {
         const row = chat()[floor];
         return storyScene(row?.mes, floorVariables(row, floor).stat);
+    }
+
+    function excerptAt(floor) {
+        const row = chat()[floor];
+        return endingExcerpt(row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes);
     }
 
     async function read(target, targets = [], query = '') {
@@ -169,6 +174,6 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, sceneAt, read, generate, onGeneration, clearHandoff,
+    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, read, generate, onGeneration, clearHandoff,
         isSideRequest: () => sideRequest };
 }

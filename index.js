@@ -3,7 +3,7 @@ import { createHost } from './host.js';
 
 const host = createHost(window);
 const drafts = new Map();
-const state = { target: null, pending: false, busy: false, snapshot: null, status: '', error: false };
+const state = { target: null, pending: false, busy: false, snapshot: null, showContext: false, status: '', error: false };
 const root = document.createElement('section');
 root.className = 'story-sidecar';
 root.setAttribute('aria-label', '楼内对话');
@@ -55,6 +55,7 @@ function open(floor) {
     if (state.pending) return;
     state.target = host.anchor(floor);
     state.snapshot = null;
+    state.showContext = false;
     state.error = false;
     state.status = '';
     refresh();
@@ -280,11 +281,14 @@ function labelEntry(entry, floor, scene, isLatest) {
     const context = [scene.time || scene.date, scene.place].filter(Boolean).join(' · ') || `第 ${floor} 楼`;
     const label = `${context}，${isLatest ? '打开场景对话' : '查看场景对话'}`;
     if (entry.getAttribute('aria-label') === label) return;
-    const cue = element('span', 'story-sidecar__entry-cue', '场景对话');
+    const icon = element('span', 'story-sidecar__entry-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    const copy = element('span', 'story-sidecar__entry-copy');
+    copy.append(element('span', 'story-sidecar__entry-cue', '场景对话'), element('span', 'story-sidecar__entry-context', context));
     const arrow = element('span', 'story-sidecar__entry-arrow', '›');
     arrow.setAttribute('aria-hidden', 'true');
     entry.setAttribute('aria-label', label);
-    entry.replaceChildren(element('span', 'story-sidecar__entry-context', context), cue, arrow);
+    entry.replaceChildren(icon, copy, arrow);
 }
 
 function sceneEntry(floor, isLatest) {
@@ -295,6 +299,28 @@ function sceneEntry(floor, isLatest) {
     return entry;
 }
 
+function renderContext() {
+    const inspector = element('section', 'story-sidecar__inspector');
+    inspector.id = 'story-sidecar-context';
+    inspector.setAttribute('aria-label', '已读取的资料');
+    const tools = element('div', 'story-sidecar__inspector-tools');
+    tools.append(button('重新读取', () => void inspect(), state.pending));
+    inspector.append(tools);
+    const snapshot = state.snapshot;
+    if (!snapshot) return inspector;
+    tools.prepend(element('span', 'story-sidecar__meta', `${snapshot.storyCount} 段正文 · ${snapshot.loreCount} 条世界书`));
+    const previous = new Set(Array.from(panelBody.querySelectorAll('.story-sidecar__inspector details[open]'), item => item.dataset.section));
+    for (const text of snapshot.notices) inspector.append(element('p', 'story-sidecar__meta', text));
+    for (const [i, section] of snapshot.sections.entries()) {
+        const item = details(section.title);
+        item.dataset.section = String(i);
+        item.open = previous.has(item.dataset.section);
+        item.append(element('pre', 'story-sidecar__source', section.value));
+        inspector.append(item);
+    }
+    return inspector;
+}
+
 function render() {
     const target = state.target;
     if (!target || !host.same(target)) return;
@@ -302,9 +328,9 @@ function render() {
     const saved = currentRecord();
     const last = latestFloor(host.chat());
     const readOnly = target.floor !== last;
-    const wasInspecting = panelBody.querySelector('[data-sidecar-context]')?.open;
     const oldTranscript = panelBody.querySelector('.story-sidecar__transcript');
     const transcriptScroll = oldTranscript?.scrollTop ?? 0;
+    const inspectorScroll = panelBody.querySelector('.story-sidecar__inspector')?.scrollTop ?? 0;
     const targetsScroll = panelBody.querySelector('.story-sidecar__targets')?.scrollLeft ?? 0;
     const focused = document.activeElement;
     const editing = focused?.classList.contains('story-sidecar__input');
@@ -316,41 +342,45 @@ function render() {
     const description = scene && [scene.date, scene.time, scene.place].filter(Boolean).join(' · ');
     if (description) heading.append(element('div', 'story-sidecar__scene', description));
     header.append(heading);
+    const toolbar = element('div', 'story-sidecar__toolbar');
+    const contextButton = button('资料', () => {
+        state.showContext = !state.showContext;
+        render();
+        panelBody.querySelector('.story-sidecar__context-toggle')?.focus({ preventScroll: true });
+    });
+    contextButton.classList.add('story-sidecar__context-toggle');
+    contextButton.setAttribute('aria-expanded', String(state.showContext));
+    contextButton.setAttribute('aria-controls', 'story-sidecar-context');
     const close = button('收起', () => { state.target = null; refresh(); }, state.pending);
-    close.classList.add('story-sidecar__close');
-    header.append(close);
+    toolbar.append(contextButton, close);
+    header.append(toolbar);
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');
-    transcript.dataset.version = `${target.id}:${target.key}:${saved.turns.length}`;
+    transcript.dataset.anchor = JSON.stringify([target.id, target.key]);
+    transcript.dataset.count = String(saved.turns.length);
+    const excerpt = host.excerptAt(target.floor);
+    if (excerpt.length) {
+        const ending = element('aside', 'story-sidecar__excerpt');
+        ending.setAttribute('aria-label', '正文末尾');
+        ending.append(element('strong', 'story-sidecar__excerpt-title', '正文末尾'));
+        for (const text of excerpt) ending.append(element('p', '', text));
+        transcript.append(ending);
+    }
     for (const turn of saved.turns) {
         const own = turn.role === 'user';
         const line = element('div', `story-sidecar__line story-sidecar__line--${own ? 'user' : 'assistant'}`);
         const label = own ? audienceLabel(turn.audience) || turn.speaker : turn.speaker;
+        const avatar = element('span', 'story-sidecar__avatar', own ? '我' : Array.from(label || '角')[0]);
+        avatar.setAttribute('aria-hidden', 'true');
+        line.append(avatar);
         line.append(element('span', 'story-sidecar__speaker', own ? `我${label ? ` · ${label}` : ''}` : label));
         if (turn.action) line.append(element('p', 'story-sidecar__action', turn.action));
         if (turn.text) line.append(element('div', 'story-sidecar__bubble story-sidecar__text', turn.text));
         transcript.append(line);
     }
-    if (!saved.turns.length) transcript.append(element('p', 'story-sidecar__empty', '这里还没有现场对话。'));
-    const contents = [header, transcript];
-
-    const inspector = details('查看读取的资料');
-    inspector.dataset.sidecarContext = '';
-    inspector.open = Boolean(wasInspecting);
-    inspector.append(button('重新读取', () => void inspect(), state.pending));
-    if (state.snapshot) {
-        const snapshot = state.snapshot;
-        const preview = element('div', 'story-sidecar__context');
-        preview.append(element('p', 'story-sidecar__meta', `${snapshot.storyCount} 段正文 · ${snapshot.loreCount} 条世界书`));
-        for (const text of snapshot.notices) preview.append(element('p', 'story-sidecar__meta', text));
-        for (const section of snapshot.sections) {
-            const item = details(section.title);
-            item.append(element('pre', 'story-sidecar__source', section.value));
-            preview.append(item);
-        }
-        inspector.append(preview);
-    }
-    contents.push(inspector);
+    if (!excerpt.length && !saved.turns.length) transcript.append(element('p', 'story-sidecar__empty', '这里还没有现场对话。'));
+    const inspector = state.showContext ? renderContext() : null;
+    const contents = inspector ? [header, inspector, transcript] : [header, transcript];
 
     if (!readOnly) contents.push(composer(draft, state.pending || state.busy));
     if (state.status || state.busy) {
@@ -360,7 +390,10 @@ function render() {
         contents.push(status);
     }
     panelBody.replaceChildren(...contents);
-    transcript.scrollTop = oldTranscript?.dataset.version === transcript.dataset.version ? transcriptScroll : transcript.scrollHeight;
+    if (oldTranscript?.dataset.anchor === transcript.dataset.anchor) {
+        transcript.scrollTop = oldTranscript.dataset.count === transcript.dataset.count ? transcriptScroll : transcript.scrollHeight;
+    }
+    if (inspector) inspector.scrollTop = inspectorScroll;
     const targets = panelBody.querySelector('.story-sidecar__targets');
     if (targets) targets.scrollLeft = targetsScroll;
     const input = panelBody.querySelector('.story-sidecar__input');
