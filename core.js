@@ -114,6 +114,20 @@ export function anchorAt(chat, floor) {
     return `${floor}:${candidate}:${signature}`;
 }
 
+export function branchKeys(chat) {
+    let lineage = '';
+    return chat.map((row, floor) => {
+        if (!isStoryReply(row)) return '';
+        const slot = row.swipe_id ?? 0;
+        const candidate = row.swipe_info?.[slot];
+        const stamp = candidate?.gen_started ?? candidate?.send_date
+            ?? (row.swipes?.length > 1 ? null : row.gen_started ?? row.send_date);
+        const identity = stamp ?? fingerprint(storyText(row.swipes?.[slot] ?? row.mes));
+        lineage = fingerprint(JSON.stringify([lineage, row.name, slot, identity]));
+        return `${floor}:${slot}:branch:${lineage}`;
+    });
+}
+
 function recentNarrative(chat, floor) {
     const recent = [];
     for (let i = Math.min(floor, chat.length - 1); i >= 0 && recent.length < recentLimit; i--) {
@@ -639,17 +653,14 @@ export function readDialogue(answer, present, lines) {
     return result(answer?.truncated ? 'truncated' : 'format', message, turns.length > lines.length ? turns : []);
 }
 
-export function handoffPrompt(chat, threads, type = 'normal') {
-    const boundary = latestFloor(chat);
-    if (boundary < 0) return '';
-    const end = ['regenerate', 'swipe'].includes(type) ? boundary - 1 : boundary;
-    const snippets = [];
-    const first = Math.max(0, end - 24);
-    for (let i = end; i >= first && snippets.length < 3; i--) {
-        const key = anchorAt(chat, i);
-        if (!key) continue;
-        const thread = threads[key];
-        if (!thread) continue;
+export function scenePackets(chat, resolve, end, query = '') {
+    const packets = [];
+    const keys = branchKeys(chat);
+    const terms = searchTerms(query);
+    for (let i = end; i >= Math.max(0, end - 24); i--) {
+        if (!keys[i]) continue;
+        const thread = resolve(i, keys[i]);
+        if (!thread?.turns?.length && !thread?.handoff) continue;
         const turns = thread.turns ?? [];
         const start = turns.findIndex(turn => turn.role === 'user' && turn.audience);
         const latest = lastRoundStart(turns);
@@ -657,7 +668,20 @@ export function handoffPrompt(chat, threads, type = 'normal') {
         const older = start < 0 ? '' : turns.slice(start, latest).map(turn => turnText(turn, true)).join('\n');
         const history = [thread.handoff?.trim(), older].filter(Boolean).join('\n');
         const packet = [history && crop(history, Math.max(350, 2000 - recent.length)), recent].filter(Boolean).join('\n');
-        if (packet) snippets.unshift(`第 ${i} 楼现场对话：\n${packet}`);
+        if (packet) packets.push({ floor: i, text: packet });
     }
+    const newest = packets.shift();
+    if (terms.length) {
+        const score = packet => terms.filter(term => packet.text.toLowerCase().includes(term)).length;
+        packets.sort((a, b) => score(b) - score(a) || b.floor - a.floor);
+    }
+    return newest ? [newest, ...packets.slice(0, 2)].sort((a, b) => a.floor - b.floor) : [];
+}
+
+export function handoffPrompt(chat, threads, type = 'normal', resolve = (floor, key) => threads[key] ?? threads[anchorAt(chat, floor)], query = '') {
+    const latest = latestFloor(chat);
+    const end = ['regenerate', 'swipe'].includes(type) ? latest - 1 : latest;
+    const snippets = scenePackets(chat, resolve, end, query)
+        .map(({ floor, text }) => `第 ${floor} 楼现场对话：\n${text}`);
     return snippets.length ? `以下是已经发生的现场交流。续写时承接与本幕相关的结果，按角色实际听到的信息继续，避免重演这些对话。\n\n${snippets.join('\n\n')}` : '';
 }

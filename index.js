@@ -1,4 +1,4 @@
-import { audienceLabel, dialoguePrompts, latestFloor, readDialogue, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
+import { audienceLabel, branchKeys, dialoguePrompts, latestFloor, readDialogue, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
 import { createAssistant } from './assistant.js';
@@ -50,7 +50,7 @@ function newLine() {
 }
 
 function currentRecord() {
-    return host.threads()[state.target?.key] ?? { turns: [] };
+    return state.target ? host.thread(state.target.floor, state.target.branch) ?? { turns: [] } : { turns: [] };
 }
 
 function setGender(node, gender) {
@@ -452,6 +452,14 @@ function renderContext() {
     inspector.setAttribute('aria-label', '已读取的资料');
     const tools = element('div', 'story-sidecar__inspector-tools');
     inspector.append(tools);
+    const handoff = host.handoffStatus();
+    if (handoff) {
+        const label = { verified: '已在待发送正文请求中核对', prepared: '已准备，尚未核对最终请求',
+            missing: '正文请求中未找到完整交接', empty: '本轮无交接内容' }[handoff.status];
+        const report = details('上次正文交接 · ' + label);
+        if (handoff.content) report.append(element('pre', 'story-sidecar__source', handoff.content));
+        inspector.append(report);
+    }
     const snapshot = state.snapshot;
     if (!snapshot) return inspector;
     tools.prepend(element('span', 'story-sidecar__meta', `${snapshot.storyCount} 段正文 · ${snapshot.loreCount} 条世界书`));
@@ -615,21 +623,24 @@ function refresh() {
     const chatNode = document.querySelector('#chat');
     const sendForm = document.querySelector('#send_form');
     if (!chatNode || !sendForm) return;
+    host.captureLegacy();
     assistant?.refresh();
     observe(chatNode);
     const chat = host.chat();
     const last = latestFloor(chat);
+    const branches = branchKeys(chat);
+    const hasTurns = floor => Boolean(branches[floor] && host.thread(floor, branches[floor])?.turns?.length);
     const managed = window.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.() === true;
     if (!host.same(state.target)) state.target = null;
     if (!state.target && appearance.open) appearance.close();
     for (const entry of chatNode.querySelectorAll('.story-sidecar__entry')) {
         const floor = Number(entry.dataset.floor);
-        if (managed || floor === state.target?.floor || (floor !== last && !host.threads()[host.anchor(floor)?.key]?.turns?.length)) entry.remove();
+        if (managed || floor === state.target?.floor || (floor !== last && !hasTurns(floor))) entry.remove();
     }
     if (!managed) {
         for (const row of chatNode.querySelectorAll('.mes[mesid]')) {
             const floor = Number(row.getAttribute('mesid'));
-            if (state.target?.floor === floor || (floor !== last && !host.threads()[host.anchor(floor)?.key]?.turns?.length)) continue;
+            if (state.target?.floor === floor || (floor !== last && !hasTurns(floor))) continue;
             const block = row.querySelector('.mes_block');
             if (!block) continue;
             const entry = block.querySelector('.story-sidecar__entry');
@@ -651,7 +662,7 @@ function refresh() {
         header.append(sceneEntry(last, true));
         if (managed) {
             const previous = Object.keys(host.threads()).map(key => Number(key.split(':')[0]))
-                .filter(floor => floor !== last && host.threads()[host.anchor(floor)?.key]?.turns?.length);
+                .filter(floor => floor !== last && hasTurns(floor));
             if (previous.length) {
                 const select = element('select', 'story-sidecar__select');
                 select.setAttribute('aria-label', '查看有对话的旧楼层');
@@ -696,7 +707,6 @@ function finishStory() {
     storyIdleSince = null;
     storySawActive = false;
     state.busy = false;
-    host.clearHandoff();
     schedule();
 }
 
@@ -736,6 +746,8 @@ function init(attempt = 0) {
         generation, getAppearance: () => root.style,
         writable: target => !state.pending && state.inspection?.kind !== 'ai' && !host.isSideRequest() && writable(target),
     });
+    host.setAssistantProfile(assistant.profile);
+    host.captureLegacy();
     const events = ctx.eventTypes;
     const on = (key, listener) => { if (events[key]) ctx.eventSource.on(events[key], listener); };
     const sendForm = document.querySelector('#send_form');
@@ -750,6 +762,7 @@ function init(attempt = 0) {
         state.target = null;
         state.snapshot = null;
         state.diagnosis = null;
+        void host.endGeneration(false);
         finishStory();
     });
     on('GENERATION_AFTER_COMMANDS', (type, options, dryRun) => {
@@ -760,12 +773,24 @@ function init(attempt = 0) {
         monitorStory();
         schedule();
     });
+    for (const key of ['CHAT_COMPLETION_PROMPT_READY', 'GENERATE_AFTER_DATA', 'GENERATE_AFTER_COMBINE_PROMPTS']) {
+        on(key, (payload, dryRun) => {
+            host.verifyHandoff(payload, dryRun);
+            schedule();
+        });
+    }
     for (const key of ['GENERATION_ENDED', 'GENERATION_STOPPED']) on(key, generation => {
         if (typeof generation === 'string' && generation.startsWith('story-sidecar-')) return;
-        if (host.isSideRequest() && !state.busy) return;
+        if (host.isSideRequest()) return;
         finishStory();
+        void host.endGeneration(key === 'GENERATION_ENDED').then(schedule, error => console.warn('夭夭在场状态保存失败', error));
     });
-    for (const key of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED']) on(key, schedule);
+    on('MESSAGE_EDITED', async floor => {
+        try { await host.rebindEdited(floor); }
+        catch (error) { console.warn('编辑楼层的交接记录保存失败', error); }
+        schedule();
+    });
+    for (const key of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED']) on(key, schedule);
     monitorStory();
     schedule();
 }

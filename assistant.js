@@ -1,7 +1,9 @@
 import { assistantPrompts, branchAssistant, defaultAssistant, readAssistantAnswer } from './assistant-data.js';
 import { latestFloor } from './core.js';
+import { assistantLayout } from './assistant-layout.js';
 
 const profileKey = 'story_sidecar_assistant_profiles_v1';
+const globalProfileKey = 'story_sidecar_assistant_global_v1';
 const iconKey = 'story_sidecar_assistant_icon_v1';
 
 function node(tag, className, text) {
@@ -48,7 +50,10 @@ function chatLine(own, name, text) {
 
 export function createAssistant(host, { generation, writable, getAppearance }) {
     const stored = load(profileKey, {});
-    const profiles = new Map(Object.entries(stored && typeof stored === 'object' ? stored : {}));
+    const legacyProfiles = Object.entries(stored && typeof stored === 'object' ? stored : {});
+    const savedGlobal = load(globalProfileKey, null);
+    let legacyProfile = !savedGlobal ? legacyProfiles.find(([key]) => key === host.workKey()) ?? legacyProfiles[0] : null;
+    let profile = { ...defaultAssistant, ...(savedGlobal ?? legacyProfile?.[1]), sourceText: savedGlobal?.sourceText || '' };
     const drafts = new Map();
     let size = Math.min(86, Math.max(34, Number(load(iconKey, defaultAssistant.size)) || defaultAssistant.size));
     let pending = null;
@@ -57,6 +62,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     let activeView = 'chat';
     let feedback = '';
     let optionsWork;
+    let availableSources = [];
     let scrollToEnd = false;
 
     const root = node('section', 'story-sidecar story-sidecar__assistant');
@@ -92,7 +98,14 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     const persona = node('textarea');
     persona.rows = 6;
     persona.maxLength = 6500;
-    persona.placeholder = '填写助手的性格、语气与能力，也可补充绑定的世界书人设。';
+    persona.placeholder = '填写助手的性格、语气与能力。所有作品共用。';
+    const globalNote = node('p', 'story-sidecar__meta', '此人设应用于全部作品。导入的世界书文字会随全局设定保存。');
+    const importSource = button('导入到人设', () => {
+        const entry = availableSources.find(item => item.id === sources.value);
+        if (!entry) return;
+        persona.value = entry.content.slice(0, persona.maxLength);
+        setFeedback('已将条目复制到全局人设，可编辑后保存。');
+    });
     const iconSize = node('input');
     iconSize.type = 'range';
     iconSize.min = 34;
@@ -100,9 +113,26 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     const iconLabel = node('output');
     const sizing = label('悬浮图标大小', iconSize);
     sizing.append(iconLabel);
+    const windowWidth = node('input');
+    const windowHeight = node('input');
+    for (const input of [windowWidth, windowHeight]) {
+        input.type = 'range';
+        input.step = '1';
+    }
+    windowWidth.min = '280';
+    windowWidth.max = '840';
+    windowHeight.min = '280';
+    windowHeight.max = '840';
+    const widthValue = node('output');
+    const heightValue = node('output');
+    const widthField = label('聊天窗宽度', windowWidth);
+    const heightField = label('聊天窗高度', windowHeight);
+    widthField.append(widthValue);
+    heightField.append(heightValue);
     const save = node('button', 'story-sidecar__button story-sidecar__send', '保存设定');
     save.type = 'submit';
-    settings.append(label('助手名称', profileName), label('人设世界书', sources), label('独立人设', persona), sizing, save);
+    settings.append(globalNote, label('助手名称', profileName), label('从当前作品世界书导入', sources), importSource,
+        label('全局人设', persona), sizing, widthField, heightField, save);
     const composer = node('div', 'story-sidecar__assistant-composer');
     const input = node('textarea', 'story-sidecar__input');
     input.rows = 2;
@@ -119,12 +149,31 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     document.body.append(root);
 
     const target = () => host.anchor(latestFloor(host.chat()));
-    const getProfile = () => ({ ...defaultAssistant, ...profiles.get(host.workKey()) });
+    const getProfile = () => profile;
     const currentBranch = () => branchAssistant(host.assistantData(), host.chat());
+    const layout = assistantLayout(root, trigger, panel);
+
+    function saveProfile() {
+        window.localStorage.setItem(globalProfileKey, JSON.stringify(profile));
+    }
+    async function migrateSource(work) {
+        if (work !== legacyProfile?.[0] || !legacyProfile[1]?.source) return;
+        const before = profile;
+        const source = legacyProfile[1].source;
+        try {
+            const found = (await host.assistantSources()).find(entry => entry.id === source);
+            if (profile !== before || host.workKey() !== work || !found) return;
+            profile = { ...profile, sourceText: found.content.slice(0, 6500) };
+            legacyProfile = null;
+            saveProfile();
+            if (activeView === 'settings' && !panel.hidden) void loadSettings();
+        } catch { /* A missing source can still be imported from its original work. */ }
+    }
 
     function applySize(value) {
         root.style.setProperty('--assistant-icon-size', `${value}px`);
         iconLabel.value = `${value}px`;
+        layout.place();
     }
 
     function show() {
@@ -132,6 +181,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         trigger.setAttribute('aria-expanded', 'true');
         scrollToEnd = true;
         refresh();
+        layout.place();
         if (activeView === 'chat' && !input.disabled) input.focus({ preventScroll: true });
     }
 
@@ -141,31 +191,45 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         trigger.focus({ preventScroll: true });
     }
 
-    async function loadSettings() {
+    function showDimensions() {
+        widthValue.value = `${windowWidth.value}px`;
+        heightValue.value = `${windowHeight.value}px`;
+        layout.preview(Number(windowWidth.value), Number(windowHeight.value));
+    }
+
+    async function loadSettings(populate = true) {
         const key = host.workKey();
         const profile = getProfile();
         optionsWork = key;
-        profileName.value = profile.name;
-        persona.value = profile.persona;
-        iconSize.value = size;
-        iconLabel.value = `${size}px`;
-        sources.replaceChildren(new Option('仅使用独立人设', ''));
-        if (profile.source) sources.append(new Option('读取已绑定条目…', profile.source, false, true));
+        if (populate) {
+            profileName.value = profile.name;
+            persona.value = [profile.sourceText, profile.persona].filter(Boolean).join('\n\n').slice(0, persona.maxLength);
+            iconSize.value = size;
+            iconLabel.value = `${size}px`;
+            windowWidth.value = layout.size.width;
+            windowHeight.value = layout.size.height;
+            showDimensions();
+        }
+        availableSources = [];
+        sources.replaceChildren(new Option('选择一个条目', ''));
+        importSource.disabled = true;
+        if (!key) return;
         try {
             const list = await host.assistantSources();
             if (optionsWork !== key || host.workKey() !== key || activeView !== 'settings') return;
-            const selection = sources.value;
-            sources.replaceChildren(new Option('仅使用独立人设', ''),
+            availableSources = list;
+            sources.replaceChildren(new Option('选择一个条目', ''),
                 ...list.map(entry => new Option(entry.label, entry.id)));
-            if (selection && !list.some(entry => entry.id === selection)) sources.append(new Option('原条目暂未读取到', selection));
-            sources.value = selection;
         } catch {
             if (activeView === 'settings' && optionsWork === key) setFeedback('暂未读取到世界书，可直接填写人设。');
         }
     }
 
     function view(next) {
-        if (activeView === 'settings' && next !== 'settings') applySize(size);
+        if (activeView === 'settings' && next !== 'settings') {
+            applySize(size);
+            layout.preview(layout.size.width, layout.size.height);
+        }
         activeView = next;
         if (next === 'settings') void loadSettings();
         if (next === 'chat') scrollToEnd = true;
@@ -246,7 +310,8 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
             setFeedback('');
             references.hidden = true;
             references.open = false;
-            if (activeView === 'settings' && !panel.hidden) void loadSettings();
+            if (activeView === 'settings' && !panel.hidden) void loadSettings(false);
+            void migrateSource(work);
             scrollToEnd = true;
         }
         if (panel.hidden) return;
@@ -267,6 +332,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         const branch = currentBranch();
         if (activeView === 'chat') renderChat(branch, anchor);
         if (activeView === 'items') renderInventory(branch, anchor);
+        layout.place();
     }
 
     async function sendMessage() {
@@ -283,22 +349,21 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
             const settings = generation.getApi();
             const previousQuestion = branch.turns.at(-1)?.question || '';
             const lookup = [question, previousQuestion.slice(0, 200)].filter(Boolean).join('\n');
-            const snapshot = await host.read(anchor, [], lookup, { assistant: true, source: profile.source, name: profile.name });
+            const snapshot = await host.read(anchor, [], lookup, { assistant: true });
             const preface = await generation.getPrompt();
             if (!writable(anchor)) throw new Error('正文或存档已变化。');
-            const messages = assistantPrompts({ profile, source: snapshot.assistantPersona, snapshot, branch, question, preface });
+            const messages = assistantPrompts({ profile, source: profile.sourceText, snapshot, branch, question, preface });
             const response = await host.generate(messages, settings.maxTokens || (settings.source ? 3000 : undefined), settings);
             const result = readAssistantAnswer(response);
             if (!writable(anchor)) throw new Error('正文或存档已变化。');
             const id = Array.from(window.crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('-');
-            const turn = { id, key: anchor.key, floor: anchor.floor, name: profile.name, question,
+            const turn = { id, key: anchor.key, branch: anchor.branch, floor: anchor.floor, name: profile.name, question,
                 reply: result.reply, item: result.item };
             await host.updateAssistant(anchor, record => ({ ...record, turns: [...(record.turns ?? []), turn] }));
             drafts.delete(anchor.id);
             if (target()?.id === anchor.id) {
                 input.value = '';
                 const entries = [
-                    ...(snapshot.assistantPersona ? [node('p', 'story-sidecar__meta', '已读取绑定的助手人设。')] : []),
                     ...snapshot.notices.map(message => node('p', 'story-sidecar__meta', message)),
                     ...snapshot.sections.map(section => {
                         const entry = node('details', 'story-sidecar__details');
@@ -332,7 +397,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
                 if (type === 'include' && branch.included.has(turnId)
                     || type === 'receive' && (!turn.item || branch.received.has(turnId))
                     || type === 'consume' && !branch.inventory.some(entry => entry.id === turnId && entry.item.singleUse && !entry.exhausted)) return record;
-                const event = { type, turnId, key: anchor.key, floor: anchor.floor };
+                const event = { type, turnId, key: anchor.key, branch: anchor.branch, floor: anchor.floor };
                 return { ...record, events: [...(record.events ?? []), event] };
             });
             if (target()?.id === anchor.id) setFeedback(type === 'receive' ? '已收下，续写可以使用。'
@@ -357,16 +422,20 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         }
     });
     iconSize.addEventListener('input', () => applySize(Number(iconSize.value)));
+    windowWidth.addEventListener('input', showDimensions);
+    windowHeight.addEventListener('input', showDimensions);
+    sources.addEventListener('change', () => { importSource.disabled = !sources.value; });
     settings.addEventListener('submit', event => {
         event.preventDefault();
-        const key = host.workKey();
-        if (!key || key !== optionsWork || !profileName.value.trim()) return;
-        profiles.set(key, { name: profileName.value.trim(), source: sources.value, persona: persona.value.trim() });
+        if (!profileName.value.trim()) return;
+        profile = { name: profileName.value.trim(), persona: persona.value.trim(), sourceText: '' };
+        legacyProfile = null;
         size = Number(iconSize.value);
+        layout.resize(Number(windowWidth.value), Number(windowHeight.value));
         try {
-            window.localStorage.setItem(profileKey, JSON.stringify(Object.fromEntries(profiles)));
+            saveProfile();
             window.localStorage.setItem(iconKey, JSON.stringify(size));
-            setFeedback('当前作品的助手设定已保存。');
+            setFeedback('全局助手设定已保存。');
         } catch { setFeedback('浏览器未能保存设定，当前页面仍可用。'); }
         view('chat');
     });
@@ -374,6 +443,9 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         if (event.key === 'Escape') { event.stopPropagation(); hide(); }
     });
     applySize(size);
+    if (legacyProfile && !legacyProfile[1]?.source) {
+        try { saveProfile(); } catch { /* The copied profile remains in memory. */ }
+    }
     refresh();
-    return { refresh };
+    return { refresh, profile: getProfile };
 }

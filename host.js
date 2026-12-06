@@ -1,28 +1,75 @@
-import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, latestFloor, storyScene, storyText } from './core.js';
+import { STORE, PROMPT_ID, anchorAt, branchKeys, buildSnapshot, endingExcerpt, handoffPrompt, latestFloor, scenePackets, storyScene, storyText } from './core.js';
 import { chronicleMemory } from './memory.js';
 import { apiIssue, completionResult, directModels, generateDirect } from './api.js';
-import { assistantEntries, assistantHandoff } from './assistant-data.js';
+import { assistantDeparted, assistantEntries, assistantHandoff, assistantIntent, storyAssistantPrompt } from './assistant-data.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
     const helper = () => window.TavernHelper;
     const chat = () => context()?.chat ?? [];
     const scope = () => String(context()?.getCurrentChatId?.() ?? context()?.chatId ?? '');
-    const threads = () => context()?.chatMetadata?.[STORE]?.threads ?? {};
-    const assistantData = () => context()?.chatMetadata?.[STORE]?.assistant ?? { turns: [], events: [] };
+    const readStore = () => context()?.chatMetadata?.[STORE] ?? {};
+    const threads = () => readStore().threads ?? {};
+    const legacyByChat = new WeakMap();
+    const branchSnapshots = new WeakMap();
     const memoryScopes = new WeakMap();
     let removePrompt;
     let sideRequest = false;
     let saveQueue = Promise.resolve();
+    let activeGeneration;
+    let lastHandoff;
+    let assistantProfile = () => null;
+
+    function captureLegacy() {
+        const metadata = context()?.chatMetadata;
+        if (!metadata) return;
+        let aliases = legacyByChat.get(metadata);
+        if (!aliases) legacyByChat.set(metadata, aliases = new Map());
+        const rows = chat();
+        const branches = branchKeys(rows);
+        branchSnapshots.set(metadata, branches);
+        const old = readStore().assistant ?? {};
+        const records = [...Object.keys(threads()), ...[...(old.turns ?? []), ...(old.events ?? [])]
+            .filter(record => !record.branch).map(record => record.key)]
+            .filter(key => key && !key.includes(':branch:') && !aliases.has(key));
+        if (!records.length) return;
+        for (const key of new Set(records)) {
+            const floor = Number(key.split(':')[0]);
+            if (branches[floor] && anchorAt(rows, floor) === key) aliases.set(key, branches[floor]);
+        }
+    }
+
+    function assistantData() {
+        const data = readStore().assistant ?? {};
+        const aliases = legacyByChat.get(context()?.chatMetadata);
+        const withBranch = record => record.branch || !aliases?.has(record.key) ? record : { ...record, branch: aliases.get(record.key) };
+        return { ...data, turns: (data.turns ?? []).map(withBranch), events: (data.events ?? []).map(withBranch) };
+    }
+
+    function thread(floor, branch = branchKeys(chat())[floor], list = threads()) {
+        if (!branch) return undefined;
+        if (list[branch]) return list[branch];
+        const aliases = legacyByChat.get(context()?.chatMetadata);
+        const match = aliases && [...aliases].find(([key, value]) => value === branch && list[key])?.[0];
+        if (match) return list[match];
+        const exact = anchorAt(chat(), floor);
+        if (aliases?.has(exact) && aliases.get(exact) !== branch) return undefined;
+        return list[exact];
+    }
+
+    function presence(floor, branches = branchKeys(chat())) {
+        return (readStore().assistantPresence ?? []).findLast(event => event.floor <= floor && branches[event.floor] === event.branch)?.active ?? false;
+    }
 
     function anchor(floor) {
         const id = scope();
         const key = anchorAt(chat(), floor);
-        return id && key ? { id, key, floor } : null;
+        return id && key ? { id, key, floor, branch: branchKeys(chat())[floor] } : null;
     }
 
     function same(target) {
-        return Boolean(target && scope() === target.id && anchorAt(chat(), target.floor) === target.key);
+        return Boolean(target && scope() === target.id && anchorAt(chat(), target.floor) === target.key
+            && (!target.branch || branchKeys(chat())[target.floor] === target.branch));
     }
 
     function storeChange(target, change) {
@@ -32,7 +79,16 @@ export function createHost(window) {
             const metadata = ctx?.chatMetadata;
             if (!metadata || typeof ctx.saveMetadata !== 'function') throw new Error('当前存档尚未准备好。');
             const previous = metadata[STORE];
-            const { next, result } = change(previous ?? { version: 1, threads: {} });
+            captureLegacy();
+            const data = previous ?? { version: 1, threads: {} };
+            let migrated = data.threads;
+            for (const [key, branch] of legacyByChat.get(metadata) ?? []) {
+                if (!migrated?.[key]) continue;
+                if (migrated === data.threads) migrated = { ...migrated };
+                migrated[branch] ??= migrated[key];
+                delete migrated[key];
+            }
+            const { next, result } = change({ ...data, threads: migrated, ...(data.assistant ? { assistant: assistantData() } : {}) });
             metadata[STORE] = next;
             try {
                 await ctx.saveMetadata();
@@ -52,16 +108,50 @@ export function createHost(window) {
     function update(target, change) {
         return storeChange(target, store => {
             const items = store.threads ?? {};
-            const result = change(items[target.key] ?? { turns: [], handoff: '' });
-            return { next: { ...store, threads: { ...items, [target.key]: result } }, result };
+            const key = target.branch || target.key;
+            const result = change(thread(target.floor, target.branch, items) ?? { turns: [], handoff: '' });
+            return { next: { ...store, threads: { ...items, [key]: result } }, result };
         });
     }
 
     function updateAssistant(target, change) {
         return storeChange(target, store => {
             if (target.floor !== latestFloor(chat())) throw new Error('请在当前正文的最新楼层确认。');
-            const result = change(store.assistant ?? { turns: [], events: [] });
+            const result = change(assistantData());
             return { next: { ...store, assistant: result }, result };
+        });
+    }
+
+    function rebindEdited(index) {
+        const metadata = context()?.chatMetadata;
+        const before = metadata && branchSnapshots.get(metadata);
+        const after = branchKeys(chat());
+        const floor = Number(index);
+        if (!before || !Number.isInteger(floor) || floor < 0 || before.length !== after.length) return;
+        const remap = new Map();
+        for (let i = floor; i < after.length; i++) {
+            const old = before[i], key = after[i];
+            if (old && key && old !== key && old.split(':')[1] === key.split(':')[1]) remap.set(old, key);
+        }
+        const record = readStore();
+        const candidates = [...Object.keys(record.threads ?? {}), ...(record.assistant?.turns ?? []).map(item => item.branch),
+            ...(record.assistant?.events ?? []).map(item => item.branch), ...(record.assistantPresence ?? []).map(item => item.branch)];
+        const aliases = legacyByChat.get(metadata);
+        const target = anchor(latestFloor(chat()));
+        if (!target || ![...candidates, ...(aliases?.values() ?? [])].some(key => remap.has(key))) return;
+        return storeChange(target, store => {
+            const threads = { ...store.threads };
+            for (const [old, key] of remap) {
+                if (!threads[old]) continue;
+                threads[key] ??= threads[old];
+                delete threads[old];
+            }
+            const rebranch = records => (records ?? []).map(entry => remap.has(entry.branch)
+                ? { ...entry, branch: remap.get(entry.branch) } : entry);
+            return { next: { ...store, threads,
+                ...(store.assistant ? { assistant: { ...store.assistant, turns: rebranch(store.assistant.turns), events: rebranch(store.assistant.events) } } : {}),
+                ...(store.assistantPresence ? { assistantPresence: rebranch(store.assistantPresence) } : {}),
+            } };
         });
     }
 
@@ -222,16 +312,21 @@ export function createHost(window) {
             const expanded = ctx.substituteParams('{{persona}}');
             if (typeof expanded === 'string' && expanded !== '{{persona}}') persona = expanded;
         }
-        const cached = threads()[target.key]?.aiPeople;
+        const cached = thread(target.floor, target.branch)?.aiPeople;
         const aiPeople = Array.isArray(cached) ? cached.filter(name => typeof name === 'string' && name.trim()) : [];
         const rows = chat();
         const snapshot = buildSnapshot({
             card, persona, chat: rows, floor: target.floor, entries: source ? entries.filter(entry => entry !== source.entry) : entries,
             targets, query, notices, userName: ctx.name1, aiPeople, assistant: options.assistant, ...variables,
         });
-        if (options.assistant) {
-            const side = handoffPrompt(rows, threads(), 'normal');
-            if (side) snapshot.sections.push({ title: '近期楼内现场对话', value: side.slice(0, 2700) });
+        const prior = scenePackets(rows, thread, options.assistant ? target.floor : target.floor - 1, query);
+        for (const packet of prior) snapshot.sections.push({ title: `此前现场对话 · 第 ${packet.floor} 楼`, value: packet.text });
+        if (!options.assistant && presence(target.floor)) {
+            const profile = assistantProfile();
+            if (profile?.name && !snapshot.people.some(person => person.name === profile.name)) {
+                snapshot.people.unshift({ name: profile.name, source: '已在正文登场的助手', confirmed: true });
+            }
+            if (profile?.name) snapshot.sections.push({ title: `在场助手 · ${profile.name}`, value: storyAssistantPrompt(profile) });
         }
         addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx);
         if (source) {
@@ -316,22 +411,75 @@ export function createHost(window) {
         removePrompt = undefined;
     }
 
-    function onGeneration(type, _options, dryRun) {
+    function onGeneration(type, options, dryRun) {
         if (dryRun || sideRequest) return;
         clearHandoff();
         if (type && !['normal', 'regenerate', 'swipe', 'continue', 'group_chat'].includes(type)) return;
+        captureLegacy();
         const rows = chat();
-        const content = [handoffPrompt(rows, threads(), type || 'normal'), assistantHandoff(rows, assistantData(), type)].filter(Boolean).join('\n\n');
+        const floor = latestFloor(rows);
+        const replace = ['regenerate', 'swipe'].includes(type);
+        const previous = rows.slice(0, floor + 1).findLast(row => row.is_user && !row.is_system)?.mes;
+        const draft = !options?.automatic_trigger && !replace && type !== 'continue'
+            ? window.document?.getElementById('send_textarea')?.value : '';
+        const trailing = rows.slice(floor + 1).findLast(row => row.is_user && !row.is_system)?.mes;
+        const input = draft?.trim() || (replace ? previous : type === 'continue' ? '' : trailing) || '';
+        const profile = assistantProfile();
+        const intent = profile ? assistantIntent(input, profile.name) : '';
+        const wasPresent = presence(replace ? floor - 1 : floor);
+        const introduced = intent === 'enter' || intent === 'leave' || wasPresent;
+        const content = [handoffPrompt(rows, threads(), type || 'normal', thread, input), assistantHandoff(rows, assistantData(), type),
+            introduced && storyAssistantPrompt(profile, intent)].filter(Boolean).join('\n\n');
+        const id = scope();
+        const message = floor >= 0 ? anchorAt(rows, floor) : '';
+        activeGeneration = { id, content, floor, message, intent, wasPresent, profile, introductions: introduced, type };
+        lastHandoff = { id, content, status: content ? 'prepared' : 'empty' };
         const api = helper();
         if (!content || typeof api?.injectPrompts !== 'function') return;
-        const id = scope();
         removePrompt = api.injectPrompts([{
             id: PROMPT_ID, position: 'in_chat', depth: 0, role: 'system', content,
             should_scan: false, filter: () => id === scope() && !sideRequest,
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, workKey, assistantData, updateAssistant, assistantSources,
-        sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, clearHandoff,
+    function verifyHandoff(payload, dryRun = false) {
+        const round = activeGeneration;
+        if (sideRequest || dryRun || payload?.dryRun || !round?.content || round.id !== scope()) return;
+        const prompt = Array.isArray(payload?.chat) ? payload.chat : Array.isArray(payload?.messages) ? payload.messages
+            : Array.isArray(payload?.prompt) ? payload.prompt : null;
+        const packed = typeof payload?.prompt === 'string' ? payload.prompt : '';
+        const expected = round.content.replace(/\s+/g, '');
+        const hasHandoff = value => typeof value === 'string' && value.replace(/\s+/g, '').includes(expected);
+        let included = hasHandoff(packed) || prompt?.some(message => hasHandoff(message?.content));
+        if (!included && prompt) {
+            const lastUser = prompt.findLastIndex(message => message?.role === 'user');
+            prompt.splice(lastUser >= 0 ? lastUser : prompt.length, 0, { role: 'system', content: round.content });
+            included = true;
+        }
+        if (included) lastHandoff = { id: round.id, content: round.content, status: 'verified' };
+        else if (packed || prompt) lastHandoff = { id: round.id, content: round.content, status: 'missing' };
+    }
+
+    async function endGeneration(success) {
+        const round = activeGeneration;
+        activeGeneration = undefined;
+        clearHandoff();
+        if (!success || !round?.introductions || round.id !== scope()) return;
+        const floor = latestFloor(chat());
+        const target = anchor(floor);
+        if (!target || (floor === round.floor && target.key === round.message)) return;
+        const row = chat()[floor];
+        const active = round.intent !== 'leave' && !assistantDeparted(row.mes, round.profile.name);
+        if (!round.intent && active === round.wasPresent) return;
+        await storeChange(target, store => ({
+            next: { ...store, assistantPresence: [...(store.assistantPresence ?? []).filter(event => event.branch !== target.branch),
+                { floor, branch: target.branch, active }] },
+        }));
+    }
+
+    return { context, chat, anchor, same, threads, thread, captureLegacy, rebindEdited, update, workKey, assistantData, updateAssistant, assistantSources,
+        sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, verifyHandoff, endGeneration,
+        setAssistantProfile: read => { assistantProfile = read; },
+        handoffStatus: () => lastHandoff?.id === scope() ? lastHandoff : null,
         isSideRequest: () => sideRequest };
 }

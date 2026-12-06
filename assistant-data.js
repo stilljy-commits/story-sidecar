@@ -1,4 +1,4 @@
-import { anchorAt, latestFloor } from './core.js';
+import { anchorAt, branchKeys, latestFloor, storyText } from './core.js';
 
 export const defaultAssistant = {
     name: '夭夭', source: '', size: 48,
@@ -19,8 +19,10 @@ export function assistantEntries(entries) {
 
 export function branchAssistant(records, chat, boundary = latestFloor(chat)) {
     const anchors = new Map();
+    const branches = branchKeys(chat);
     const applies = record => {
         if (!Number.isInteger(record?.floor) || record.floor < 0 || record.floor > boundary) return false;
+        if (record.branch) return record.branch === branches[record.floor];
         if (!anchors.has(record.floor)) anchors.set(record.floor, anchorAt(chat, record.floor));
         return Boolean(record.key && record.key === anchors.get(record.floor));
     };
@@ -34,6 +36,35 @@ export function branchAssistant(records, chat, boundary = latestFloor(chat)) {
         id: turn.id, item: turn.item, source: turn.name || '助手', exhausted: exhausted.has(turn.id),
     }));
     return { turns, events, inventory, received, included };
+}
+
+const assistantName = name => String(name || defaultAssistant.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function assistantIntent(text, name) {
+    const target = assistantName(name);
+    const leave = new RegExp(`(?:让|请|叫)${target}(?:先|暂时)?(?:离开|回去|退下)|^${target}[，,：:\\s]*(?:你)?(?:先|可以)?(?:回去|退下|离开吧)|(?:送走|解除召唤)${target}`, 'u');
+    const enter = new RegExp(`(?:^|[“「『"：:\\n])\\s*${target}(?:[，,：:！!\\s]|$)|(?:召唤|呼唤|叫来|喊来|找来|问|喊|叫|呼叫)${target}|(?:向|对|跟|找)${target}(?:询问|问|说|聊|求助|搭话|打招呼)|${target}[，,]?(?:你|能否|可不可以|能不能|帮我|请)`, 'u');
+    let intent = '';
+    for (const sentence of String(text ?? '').split(/[。？！?!；;\n]/).map(value => value.trim()).filter(Boolean)) {
+        if (/(?:想起|回忆|曾经|昨天|当年|打算|考虑|要不要|如果|假如|是否|能否)(?:[^，,]{0,18})?(?:召唤|呼唤|问|喊|叫|找)|(?:别|不|不要|不用|没有|没|并不|不想)(?:再)?(?:召唤|呼唤|问|喊|叫|找|让|请)/u.test(sentence)) continue;
+        if (leave.test(sentence)) intent = 'leave';
+        else if (enter.test(sentence)) intent = 'enter';
+    }
+    return intent;
+}
+
+export function assistantDeparted(prose, name) {
+    const who = assistantName(name);
+    return new RegExp(`(?:^|[。！？\\n，])\\s*${who}(?:随即|向你|便|已|轻声|又)?(?:告退|离开了|退回意识空间|告辞离去|消失在原地)`, 'u')
+        .test(storyText(prose));
+}
+
+export function storyAssistantPrompt(profile, intent = '') {
+    if (!profile?.name) return '';
+    const action = intent === 'enter' ? '玩家正在直接叫她或向她提问。让她在本轮正文中进入当前场景并直接回应。'
+        : intent === 'leave' ? '玩家正要她离开。写出合乎场景的告别或退场。'
+            : '她已经在当前场景。玩家继续向她说话时，承接此前交流。';
+    return `【正文出场 · ${profile.name}】\n${action}她可以作为正文角色直接交谈。只有有理由看见或听见的角色才感知她。私聊记录按此前已经确认的交接范围承接。\n${profile.sourceText ? profile.sourceText + '\n' : ''}${profile.persona || ''}`;
 }
 
 function itemText(item) {

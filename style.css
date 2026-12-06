@@ -399,11 +399,8 @@
     z-index: 1010;
     inset-inline-end: max(0.85rem, env(safe-area-inset-right));
     bottom: max(4.5rem, calc(env(safe-area-inset-bottom) + 3.6rem));
-    display: grid;
-    justify-items: end;
-    gap: 0.6rem;
-    width: max-content;
-    max-width: calc(100vw - 1.7rem);
+    width: var(--assistant-icon-size);
+    height: var(--assistant-icon-size);
     padding: 0;
     margin: 0;
     border: 0;
@@ -415,6 +412,11 @@
 }
 .story-sidecar__assistant [hidden] { display: none !important; }
 .story-sidecar .story-sidecar__assistant-launch {
+    position: relative;
+    z-index: 1;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
     pointer-events: auto;
     display: grid;
     place-items: center;
@@ -452,12 +454,14 @@
     transform: skewY(-30deg);
 }
 .story-sidecar__assistant-window {
+    position: absolute;
     pointer-events: auto;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    width: min(28rem, calc(100vw - 1.7rem));
-    max-height: max(11rem, min(40rem, calc(100dvh - var(--assistant-icon-size) - 6.2rem)));
+    box-sizing: border-box;
+    width: min(var(--assistant-window-width, 448px), calc(100vw - 16px));
+    height: min(var(--assistant-window-height, 520px), calc(100dvh - 16px));
     border: 1px solid var(--sidecar-line);
     border-radius: 1.05rem;
     background: var(--sidecar-chat);
@@ -481,7 +485,7 @@
     color: #13733d;
 }
 .story-sidecar__assistant-window .story-sidecar__heading-title { font-size: 1.04rem; }
-.story-sidecar__assistant-transcript { min-height: 6rem; }
+.story-sidecar__assistant-transcript { flex: 1 1 auto; min-height: 0; }
 .story-sidecar__assistant-composer {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -494,7 +498,7 @@
 }
 .story-sidecar__assistant-composer .story-sidecar__input { min-height: 2.6rem; resize: none; }
 .story-sidecar__assistant-composer .story-sidecar__send { min-height: 2.6rem; }
-.story-sidecar__assistant-pane { padding: 0.72rem; overflow: auto; display: grid; gap: 0.55rem; }
+.story-sidecar__assistant-pane { flex: 1 1 auto; min-height: 0; padding: 0.72rem; overflow: auto; display: grid; align-content: start; gap: 0.55rem; }
 .story-sidecar__assistant-settings { background: var(--sidecar-paper); }
 .story-sidecar__assistant-field { display: grid; min-width: 0; gap: 0.24rem; }
 .story-sidecar__assistant-field :is(input:not([type="range"]), textarea, select) {
