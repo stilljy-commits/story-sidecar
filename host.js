@@ -1,6 +1,7 @@
 import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, latestFloor, storyScene, storyText } from './core.js';
 import { chronicleMemory } from './memory.js';
 import { apiIssue, completionResult, directModels, generateDirect } from './api.js';
+import { assistantEntries, assistantHandoff } from './assistant-data.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -8,9 +9,11 @@ export function createHost(window) {
     const chat = () => context()?.chat ?? [];
     const scope = () => String(context()?.getCurrentChatId?.() ?? context()?.chatId ?? '');
     const threads = () => context()?.chatMetadata?.[STORE]?.threads ?? {};
+    const assistantData = () => context()?.chatMetadata?.[STORE]?.assistant ?? { turns: [], events: [] };
     const memoryScopes = new WeakMap();
     let removePrompt;
     let sideRequest = false;
+    let saveQueue = Promise.resolve();
 
     function anchor(floor) {
         const id = scope();
@@ -22,26 +25,44 @@ export function createHost(window) {
         return Boolean(target && scope() === target.id && anchorAt(chat(), target.floor) === target.key);
     }
 
-    async function update(target, change) {
-        if (!same(target)) throw new Error('存档或候选回复已切换，请回到原楼层。');
-        const ctx = context();
-        if (!ctx?.chatMetadata || typeof ctx.saveMetadata !== 'function') throw new Error('当前存档尚未准备好。');
-        const previous = ctx.chatMetadata[STORE];
-        const items = previous?.threads ?? {};
-        const record = items[target.key] ?? { turns: [], handoff: '' };
-        const updated = change(record);
-        const next = { version: 1, threads: { ...items, [target.key]: updated } };
-        ctx.chatMetadata[STORE] = next;
-        try {
-            await ctx.saveMetadata();
-        } catch (error) {
-            if (same(target) && ctx.chatMetadata[STORE] === next) {
-                if (previous === undefined) delete ctx.chatMetadata[STORE];
-                else ctx.chatMetadata[STORE] = previous;
+    function storeChange(target, change) {
+        const task = saveQueue.then(async () => {
+            if (!same(target)) throw new Error('存档或候选回复已切换，请回到原楼层。');
+            const ctx = context();
+            const metadata = ctx?.chatMetadata;
+            if (!metadata || typeof ctx.saveMetadata !== 'function') throw new Error('当前存档尚未准备好。');
+            const previous = metadata[STORE];
+            const { next, result } = change(previous ?? { version: 1, threads: {} });
+            metadata[STORE] = next;
+            try {
+                await ctx.saveMetadata();
+            } catch (error) {
+                if (metadata[STORE] === next) {
+                    if (previous === undefined) delete metadata[STORE];
+                    else metadata[STORE] = previous;
+                }
+                throw new Error(`对话保存失败。${error?.message || ''}`);
             }
-            throw new Error(`对话保存失败。${error?.message || ''}`);
-        }
-        return updated;
+            return result;
+        });
+        saveQueue = task.catch(() => {});
+        return task;
+    }
+
+    function update(target, change) {
+        return storeChange(target, store => {
+            const items = store.threads ?? {};
+            const result = change(items[target.key] ?? { turns: [], handoff: '' });
+            return { next: { ...store, threads: { ...items, [target.key]: result } }, result };
+        });
+    }
+
+    function updateAssistant(target, change) {
+        return storeChange(target, store => {
+            if (target.floor !== latestFloor(chat())) throw new Error('请在当前正文的最新楼层确认。');
+            const result = change(store.assistant ?? { turns: [], events: [] });
+            return { next: { ...store, assistant: result }, result };
+        });
     }
 
     function getCard(ctx) {
@@ -49,6 +70,7 @@ export function createHost(window) {
             ?? ctx.characters?.find?.(character => character.name === ctx.name2)
             ?? {};
         return {
+            avatar: ch.avatar || '',
             name: ch.data?.name || ch.name || ctx.name2 || '',
             description: ch.data?.description || ch.description || '',
             personality: ch.data?.personality || ch.personality || '',
@@ -137,13 +159,16 @@ export function createHost(window) {
         }
     }
 
-    async function read(target, targets = [], query = '') {
-        if (!same(target)) throw new Error('当前楼层已变化。');
+    function workKey() {
         const ctx = context();
-        const api = helper();
+        if (!ctx || !scope()) return '';
         const card = getCard(ctx);
-        const notices = [];
-        const variables = floorVariables(chat()[target.floor], target.floor, notices);
+        return ctx.groupId != null ? `group:${ctx.groupId}`
+            : `card:${card.avatar || card.name || ctx.characterId || scope()}`;
+    }
+
+    async function readWorldbooks(ctx, card, notices) {
+        const api = helper();
         const names = new Set();
         let primary = card.world;
         if (api?.getWorldbook) {
@@ -173,7 +198,25 @@ export function createHost(window) {
         const primaryLoaded = books.some(result => result.status === 'fulfilled' && result.value[0] === primary);
         const embedded = card.embedded?.entries;
         if (Array.isArray(embedded) && !primaryLoaded) entries.push(...embedded.map(row => ({ ...row, source: '卡内世界书' })));
+        return entries;
+    }
+
+    async function assistantSources() {
+        const ctx = context();
+        if (!ctx) return [];
+        return assistantEntries(await readWorldbooks(ctx, getCard(ctx), []));
+    }
+
+    async function read(target, targets = [], query = '', options = {}) {
+        if (!same(target)) throw new Error('当前楼层已变化。');
+        const ctx = context();
+        const card = getCard(ctx);
+        const notices = [];
+        const variables = floorVariables(chat()[target.floor], target.floor, notices);
+        const entries = await readWorldbooks(ctx, card, notices);
         if (!same(target)) throw new Error('读取期间切换了楼层。');
+        const source = options.source ? assistantEntries(entries).find(item => item.id === options.source) : null;
+        if (options.source && !source) notices.push('已绑定的助手人设条目未读取到，当前使用面板中的人设。');
         let persona = ctx.powerUserSettings?.persona_description || '';
         if (!persona && ctx.substituteParams) {
             const expanded = ctx.substituteParams('{{persona}}');
@@ -183,10 +226,18 @@ export function createHost(window) {
         const aiPeople = Array.isArray(cached) ? cached.filter(name => typeof name === 'string' && name.trim()) : [];
         const rows = chat();
         const snapshot = buildSnapshot({
-            card, persona, chat: rows, floor: target.floor, entries, targets, query, notices, userName: ctx.name1,
-            aiPeople, ...variables,
+            card, persona, chat: rows, floor: target.floor, entries: source ? entries.filter(entry => entry !== source.entry) : entries,
+            targets, query, notices, userName: ctx.name1, aiPeople, assistant: options.assistant, ...variables,
         });
+        if (options.assistant) {
+            const side = handoffPrompt(rows, threads(), 'normal');
+            if (side) snapshot.sections.push({ title: '近期楼内现场对话', value: side.slice(0, 2700) });
+        }
         addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx);
+        if (source) {
+            snapshot.assistantPersona = String(source.content).slice(0, 10000)
+                .replace(/\{\{user\}\}/gi, String(ctx.name1 || '玩家')).replace(/\{\{char\}\}/gi, String(options.name || '助手'));
+        }
         return snapshot;
     }
 
@@ -269,7 +320,8 @@ export function createHost(window) {
         if (dryRun || sideRequest) return;
         clearHandoff();
         if (type && !['normal', 'regenerate', 'swipe', 'continue', 'group_chat'].includes(type)) return;
-        const content = handoffPrompt(chat(), threads(), type || 'normal');
+        const rows = chat();
+        const content = [handoffPrompt(rows, threads(), type || 'normal'), assistantHandoff(rows, assistantData(), type)].filter(Boolean).join('\n\n');
         const api = helper();
         if (!content || typeof api?.injectPrompts !== 'function') return;
         const id = scope();
@@ -279,6 +331,7 @@ export function createHost(window) {
         }])?.uninject;
     }
 
-    return { context, chat, anchor, same, threads, update, sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, clearHandoff,
+    return { context, chat, anchor, same, threads, update, workKey, assistantData, updateAssistant, assistantSources,
+        sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, clearHandoff,
         isSideRequest: () => sideRequest };
 }

@@ -1,6 +1,7 @@
 import { audienceLabel, dialoguePrompts, latestFloor, readDialogue, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
+import { createAssistant } from './assistant.js';
 
 const host = createHost(window);
 const drafts = new Map();
@@ -17,6 +18,7 @@ let queued = false;
 let bound = false;
 let observedChat = null;
 let observer = null;
+let assistant;
 let storyMonitor;
 let storyIdleSince;
 let storySawActive = false;
@@ -488,6 +490,7 @@ function renderDiagnosis(diagnosis) {
 }
 
 function render() {
+    assistant?.refresh();
     const target = state.target;
     if (!target || !host.same(target)) return;
     const draft = currentDraft();
@@ -612,6 +615,7 @@ function refresh() {
     const chatNode = document.querySelector('#chat');
     const sendForm = document.querySelector('#send_form');
     if (!chatNode || !sendForm) return;
+    assistant?.refresh();
     observe(chatNode);
     const chat = host.chat();
     const last = latestFloor(chat);
@@ -728,6 +732,10 @@ function init(attempt = 0) {
         return;
     }
     bound = true;
+    assistant = createAssistant(host, {
+        generation, getAppearance: () => root.style,
+        writable: target => !state.pending && state.inspection?.kind !== 'ai' && !host.isSideRequest() && writable(target),
+    });
     const events = ctx.eventTypes;
     const on = (key, listener) => { if (events[key]) ctx.eventSource.on(events[key], listener); };
     const sendForm = document.querySelector('#send_form');

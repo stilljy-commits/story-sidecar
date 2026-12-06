@@ -133,9 +133,61 @@ export function recentStory(chat, floor) {
     return trimNarrative(recentNarrative(chat, floor));
 }
 
-export function pickWorldbookEntries(entries, { targets = [], story, query }) {
+const commonAssistantTerms = new Set('知道 什么 怎么 为什么 之前 之前的 是否 谁是 哪个 那个 这个 一下 哪里 现在 以前 发生 事情 告诉 关于 有关 能不 我们 是谁 他们'.split(' '));
+
+function searchTerms(query) {
+    const values = new Set();
+    for (const word of String(query ?? '').toLowerCase().match(/[a-z\d][a-z\d_-]+|\p{Script=Han}+/gu) ?? []) {
+        if (/^[a-z0-9]/.test(word)) values.add(word);
+        else for (let index = 0; index < word.length - 1; index++) {
+            const pair = word.slice(index, index + 2);
+            if (!commonAssistantTerms.has(pair)) values.add(pair);
+        }
+    }
+    return [...values].slice(0, 48);
+}
+
+function relevantExcerpt(text, terms, size) {
+    if (text.length <= size) return text;
+    const lower = text.toLowerCase();
+    const positions = terms.map(term => lower.indexOf(term)).filter(position => position >= 0).sort((a, b) => a - b);
+    if (!positions.length) return crop(text, size);
+    let start = positions[0], score = 0;
+    for (let index = 0; index < positions.length; index++) {
+        const matches = positions.slice(index).filter(position => position - positions[index] <= size * 0.65).length;
+        if (matches > score) { start = positions[index]; score = matches; }
+    }
+    const offset = Math.max(0, start - Math.floor(size * 0.2));
+    return (offset ? '…' : '') + crop(text.slice(offset), size - Number(Boolean(offset)));
+}
+
+function relevantOlderStory(chat, floor, recent, query) {
+    const terms = searchTerms(query);
+    if (!terms.length) return [];
+    const boundary = Math.min(floor, recent[0]?.floor ?? floor);
+    const matches = [];
+    for (let index = 0; index < boundary; index++) {
+        const row = chat[index];
+        if (row?.is_system) continue;
+        const raw = row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes;
+        if (typeof raw !== 'string') continue;
+        const searchable = raw.toLowerCase();
+        if (!terms.some(term => searchable.includes(term))) continue;
+        const text = storyText(raw);
+        const prose = text.toLowerCase();
+        const score = terms.filter(term => prose.includes(term)).length;
+        if (score >= (terms.length > 1 ? 2 : 1)) matches.push({ index, text, score, speaker: row.name || (row.is_user ? '玩家' : '旁白') });
+    }
+    return matches.sort((a, b) => b.score - a.score || b.index - a.index).slice(0, 4)
+        .sort((a, b) => a.index - b.index).map(row => ({
+            title: `相关旧正文 · 第 ${row.index} 楼 · ${row.speaker}`, value: relevantExcerpt(row.text, terms, 650),
+        }));
+}
+
+export function pickWorldbookEntries(entries, { targets = [], story, query, assistant = false }) {
     const corpus = `${targets.join(' ')}\n${query}\n${story.slice(-3).map(row => row.text).join('\n')}`.toLowerCase();
     const names = targets.map(name => name.toLowerCase());
+    const terms = assistant ? searchTerms(query) : [];
     const scored = [];
     const seen = new Set();
     for (const entry of entries) {
@@ -150,12 +202,17 @@ export function pickWorldbookEntries(entries, { targets = [], story, query }) {
         const nameHit = names.includes(title.toLowerCase().trim());
         const sceneHit = title.length >= 2 && title.length <= 12 && corpus.includes(title.toLowerCase());
         const constant = entry.constant || entry.strategy?.type === 'constant';
-        const score = (nameHit ? 24 : sceneHit ? 7 : 0) + Math.min(6, hits) * 3 + (constant ? 1 : 0);
+        const textLower = assistant ? text.toLowerCase() : '';
+        const titleLower = title.toLowerCase();
+        const topicHits = terms.filter(term => titleLower.includes(term) || textLower.includes(term)).length;
+        const titleHits = terms.filter(term => titleLower.includes(term)).length;
+        const score = (nameHit ? 24 : sceneHit ? 7 : 0) + Math.min(6, hits) * 3 + (constant ? 1 : 0)
+            + (topicHits >= (terms.length > 1 ? 2 : 1) ? Math.min(14, topicHits) * 4 : 0) + titleHits * 5;
         if (!score) continue;
         seen.add(text);
-        scored.push({ score, title, source: entry.source, text: crop(text, 850) });
+        scored.push({ score, title, source: entry.source, text: assistant ? relevantExcerpt(text, terms, 1050) : crop(text, 850) });
     }
-    return scored.sort((a, b) => b.score - a.score).slice(0, 6);
+    return scored.sort((a, b) => b.score - a.score).slice(0, assistant ? 8 : 6);
 }
 
 const npcRoles = '店员|服务员|前台|保安|门卫|司机|护士|医生|路人|摊主|摊贩|收银员|售票员|乘务员|志愿者';
@@ -317,7 +374,7 @@ export function storyScene(raw, stat) {
     };
 }
 
-export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries, targets = [], query, notices = [], userName, aiPeople = [] }) {
+export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries, targets = [], query, notices = [], userName, aiPeople = [], assistant = false }) {
     const recent = recentNarrative(chat, floor);
     const story = trimNarrative(recent);
     const row = chat[floor];
@@ -331,8 +388,8 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
         seen.add(name);
         people.push({ name, source: 'AI 补识别', confirmed: false });
     }
-    if (!people.length) notices = [...notices, '这一楼未识别到在场人物。可用标题栏的「AI 补识别」或手动指定。'];
-    const lore = pickWorldbookEntries(entries, { targets, story, query });
+    if (!people.length && !assistant) notices = [...notices, '这一楼未识别到在场人物。可用标题栏的「AI 补识别」或手动指定。'];
+    const lore = pickWorldbookEntries(entries, { targets, story: assistant ? [] : story, query, assistant });
     const format = (title, value) => ({ title, value: value || '' });
     const scene = storyScene(raw, stat);
     const knownNames = [...new Set([...targets, ...people.map(person => person.name)])];
@@ -354,6 +411,7 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
         ...names.map(name => format(`人物档案 · ${name}`, characterProfile(stat, people.find(person => person.name === name) ?? { record: stat?.[name] }, name))),
         ...lore.map(entry => format(`世界书 · ${entry.source} / ${entry.title}`, entry.text)),
         ...story.map(row => format(`第 ${row.floor} 楼 · ${row.speaker}`, row.text)),
+        ...(assistant ? relevantOlderStory(chat, floor, recent, query) : []),
     ].filter(section => section.value);
     return { people, scene, sections, notices, avatarGenders, playerGender, loreCount: lore.length, storyCount: story.length };
 }
