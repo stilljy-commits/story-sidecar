@@ -1,21 +1,25 @@
-import { audienceLabel, dialoguePrompts, latestFloor, parseRound, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
+import { audienceLabel, dialoguePrompts, latestFloor, readDialogue, parseSceneCast, sceneCastPrompts, splitSpokenAction } from './core.js';
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
 
 const host = createHost(window);
 const drafts = new Map();
-const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, inspection: null, showContext: false, status: '', error: false };
+const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, inspection: null, showContext: false, status: '', error: false,
+    optimistic: [], diagnosis: null };
 const root = document.createElement('section');
 root.className = 'story-sidecar';
 root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
-const { dialog: appearance, defaultStyle, generation } = createAppearance(root, host);
+const { dialog: appearance, defaultStyle, generation } = createAppearance(root, { ...host, testScene });
 let queued = false;
 let bound = false;
 let observedChat = null;
 let observer = null;
+let storyMonitor;
+let storyIdleSince;
+let storySawActive = false;
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -64,6 +68,7 @@ function open(floor) {
     state.showContext = false;
     state.error = false;
     state.status = '';
+    state.diagnosis = null;
     refresh();
     if (state.target) void inspect();
 }
@@ -84,7 +89,7 @@ async function inspect(kind = 'auto') {
             const scene = host.recognitionScene(target);
             const answer = await host.generate(sceneCastPrompts(scene), 1050, generation.getApi());
             if (!isCurrent() || !host.same(target)) return;
-            const aiPeople = parseSceneCast(answer, scene);
+            const aiPeople = parseSceneCast(answer.text, scene);
             await host.update(target, record => ({ ...record, aiPeople }));
             if (!isCurrent() || !host.same(target)) return;
         }
@@ -143,58 +148,125 @@ async function showRound(reveal, turns) {
     }
 }
 
-async function send() {
+function writable(target) {
+    return host.same(target) && target.floor === latestFloor(host.chat()) && !state.busy && storySignal() !== true;
+}
+
+async function prepareRound(target, draft, requested) {
+    const names = [...new Set(requested.flatMap(line => line.mode === 'all' ? peopleIn(state.snapshot, draft) : line.names))];
+    const snapshot = await host.read(target, names, requested.map(line => line.text.trim()).join('\n'));
+    if (!writable(target)) throw new Error('正文正在变化。草稿已保留。');
+    const present = peopleIn(snapshot, draft);
+    const lines = requested.map((line, index) => {
+        if (line.mode === 'selected' && line.names.some(name => !present.includes(name))) {
+            throw new Error(`第 ${index + 1} 句的对话对象已变化，请重新选择。`);
+        }
+        return { text: line.text.trim(), style: line.style,
+            audience: { mode: line.mode, names: line.mode === 'all' ? present : line.names } };
+    });
+    const preface = await generation.getPrompt();
+    if (!writable(target)) throw new Error('正文正在变化。草稿已保留。');
+    const prompts = dialoguePrompts(snapshot, present, currentRecord().turns, lines, preface);
+    return { snapshot, present, lines, prompts };
+}
+
+function currentTokens(config) {
+    return config.maxTokens || (config.source ? 3000 : undefined);
+}
+
+async function testScene(config) {
     const target = state.target;
-    if (state.pending || state.busy || state.inspection?.kind === 'ai' || !host.same(target) || target.floor !== latestFloor(host.chat())) return;
+    if (state.pending || state.inspection?.kind === 'ai' || !writable(target)) throw new Error('请在最新正文楼层停止生成后测试。');
+    const draft = currentDraft();
+    const requested = draft.lines.filter(line => line.text.trim());
+    if (!requested.length) throw new Error('请先填写一条楼内对话草稿，用这条草稿发送测试请求。');
+    const { prompts, present, lines } = await prepareRound(target, draft, requested);
+    const answer = await host.generate(prompts, currentTokens(config), config);
+    return readDialogue(answer, present, lines);
+}
+
+async function saveRound(target, draft, snapshot, turns) {
+    if (!writable(target)) throw new Error('楼层已变化。草稿保留在原楼。');
+    const reveal = { target, count: currentRecord().turns.length, actionOnly: false, playing: false };
+    state.reveal = reveal;
+    await host.update(target, record => ({
+        ...record, turns: [...record.turns, ...turns.map(turn => ({
+            ...turn, round: record.turns.length,
+            gender: turn.role === 'user' ? snapshot.playerGender : snapshot.avatarGenders[turn.speaker],
+        }))],
+    }));
+    draft.lines = [{ ...draft.lines[draft.active], text: '', style: defaultStyle() }];
+    draft.active = 0;
+    draft.showManual = false;
+    state.optimistic = [];
+    state.diagnosis = null;
+    state.error = false;
+    await showRound(reveal, turns);
+    if (state.target === target) state.status = '已保存，续写时自动带入。';
+}
+
+function finishSend() {
+    state.reveal = null;
+    state.optimistic = [];
+    state.pending = false;
+    refresh();
+}
+
+function showFailure(error, target) {
+    if (state.target !== target) return;
+    state.diagnosis = { kind: error.code, output: error.output, reason: error.reason };
+    state.status = `${error?.message || '发送失败。'}草稿已保留。`;
+    state.error = true;
+}
+
+async function acceptPartial(diagnostic) {
+    const target = state.target;
+    if (state.pending || !writable(target) || diagnostic !== state.diagnosis) return;
+    const draft = currentDraft();
+    if (JSON.stringify(draft.lines) !== diagnostic.draft) return notice('草稿已变化，请重新发送这一轮。', true);
+    state.pending = true;
+    render();
+    try { await saveRound(target, draft, diagnostic.snapshot, diagnostic.turns); }
+    catch (error) { showFailure(error, target); }
+    finally { finishSend(); }
+}
+
+async function send(largerBudget = false) {
+    const target = state.target;
+    if (state.pending || state.inspection?.kind === 'ai' || !writable(target)) return;
     const draft = currentDraft();
     const requested = draft.lines.filter(line => line.text.trim());
     if (!requested.length) return notice('请填写要说的话或动作。', true);
+    const previous = state.diagnosis;
     state.inspection = null;
+    state.diagnosis = null;
     state.pending = true;
+    state.optimistic = requested.map(line => ({
+        role: 'user', audience: { mode: line.mode, names: line.names }, text: line.text.trim(),
+    }));
     notice('');
     try {
-        const names = [...new Set(requested.flatMap(line => line.mode === 'all' ? peopleIn(state.snapshot, draft) : line.names))];
-        const snapshot = await host.read(target, names, requested.map(line => line.text.trim()).join('\n'));
-        if (!host.same(target) || state.busy || latestFloor(host.chat()) !== target.floor) throw new Error('正文已变化。草稿已保留。');
+        const config = generation.getApi();
+        const { snapshot, present, lines, prompts } = await prepareRound(target, draft, requested);
         state.snapshot = snapshot;
-        const present = peopleIn(snapshot, draft);
-        const lines = requested.map((line, index) => {
-            if (line.mode === 'selected' && line.names.some(name => !present.includes(name))) {
-                throw new Error(`第 ${index + 1} 句的对话对象已变化，请重新选择。`);
-            }
-            return { text: line.text.trim(), style: line.style,
-                audience: { mode: line.mode, names: line.mode === 'all' ? present : line.names } };
-        });
-        const tokens = Math.min(8000, 1050 + lines.slice(1).reduce((sum, line) => sum + 180 + line.text.length, 0));
-        const customApi = generation.getApi();
-        const preface = await generation.getPrompt();
-        if (!host.same(target) || state.busy || latestFloor(host.chat()) !== target.floor) throw new Error('正文已变化。草稿已保留。');
-        const prompts = dialoguePrompts(snapshot, present, currentRecord().turns, lines, preface);
-        const answer = await host.generate(prompts, tokens, customApi);
-        const turns = parseRound(answer, present, lines);
-        if (!host.same(target) || latestFloor(host.chat()) !== target.floor) throw new Error('楼层已变化。草稿保留在原楼。');
-        const reveal = { target, count: currentRecord().turns.length, actionOnly: false, playing: false };
-        state.reveal = reveal;
-        await host.update(target, record => ({
-            ...record, turns: [...record.turns, ...turns.map(turn => ({
-                ...turn, round: record.turns.length,
-                gender: turn.role === 'user' ? snapshot.playerGender : snapshot.avatarGenders[turn.speaker],
-            }))],
-        }));
-        draft.lines = [{ ...draft.lines[draft.active], text: '', style: defaultStyle() }];
-        draft.active = 0;
-        draft.showManual = false;
-        await showRound(reveal, turns);
-        if (state.target === target) state.status = '已保存，续写时自动带入。';
-    } catch (error) {
-        if (state.target === target) {
-            state.status = error.message || '发送失败。';
+        const baseline = currentTokens(config) || Number(document.getElementById('openai_max_tokens')?.value) || 3000;
+        const tokens = largerBudget ? Math.min(65536, Math.max(baseline, previous?.tokens ?? 0) * 2) : currentTokens(config);
+        const answer = await host.generate(prompts, tokens, config);
+        if (!writable(target)) throw new Error('正文正在变化。');
+        const result = readDialogue(answer, present, lines);
+        if (result.kind === 'complete') {
+            await saveRound(target, draft, snapshot, result.turns);
+        } else if (state.target === target) {
+            const redact = text => config.key ? String(text ?? '').split(config.key).join('［密钥］') : text;
+            state.diagnosis = { ...result, output: redact(result.output), reason: redact(result.reason),
+                snapshot, draft: JSON.stringify(draft.lines), tokens };
+            state.status = result.message + '草稿已保留。';
             state.error = true;
         }
+    } catch (error) {
+        showFailure(error, target);
     } finally {
-        state.reveal = null;
-        state.pending = false;
-        refresh();
+        finishSend();
     }
 }
 
@@ -393,6 +465,28 @@ function renderContext() {
     return inspector;
 }
 
+function renderDiagnosis(diagnosis) {
+    const pane = details('查看本次返回');
+    pane.classList.add('story-sidecar__diagnosis');
+    const locked = state.busy || state.pending;
+    if (diagnosis.reason) pane.append(element('p', '', `接口结束原因 · ${String(diagnosis.reason).slice(0, 140)}`));
+    if (diagnosis.turns?.length) {
+        pane.append(element('p', '', '采用后会保存下面的玩家消息与完整角色回复。'));
+        for (const turn of diagnosis.turns) {
+            const label = turn.role === 'user' ? '我' : turn.speaker;
+            pane.append(element('p', '', [label, turn.action, turn.text].filter(Boolean).join(' · ')));
+        }
+        pane.append(button('采用完整部分', () => void acceptPartial(diagnosis), locked));
+    }
+    if (diagnosis.kind === 'truncated' && diagnosis.tokens !== 65536) pane.append(button('提高输出上限重试', () => void send(true), locked));
+    if (diagnosis.output) {
+        const raw = details('查看模型原文');
+        raw.append(element('pre', 'story-sidecar__source', diagnosis.output.slice(0, 10000)));
+        pane.append(raw);
+    }
+    return pane;
+}
+
 function render() {
     const target = state.target;
     if (!target || !host.same(target)) return;
@@ -401,7 +495,7 @@ function render() {
     const last = latestFloor(host.chat());
     const readOnly = target.floor !== last;
     const reveal = state.reveal?.target === target ? state.reveal : null;
-    const turns = reveal ? saved.turns.slice(0, reveal.count) : saved.turns;
+    const turns = reveal ? saved.turns.slice(0, reveal.count) : [...saved.turns, ...state.optimistic];
     const waiting = !readOnly && state.pending && !reveal?.playing;
     const inspection = state.inspection?.target === target ? state.inspection : null;
     const aiLoading = inspection?.kind === 'ai';
@@ -482,10 +576,14 @@ function render() {
 
     if (!readOnly) contents.push(composer(draft, state.pending || state.busy || aiLoading));
     if (!state.pending && (state.status || state.busy)) {
-        const status = element('p', `story-sidecar__status${state.error ? ' story-sidecar__status--error' : ''}`,
-            state.status || '正文生成中。');
+        const status = element('p', `story-sidecar__status${state.error && !state.busy ? ' story-sidecar__status--error' : ''}`,
+            state.busy ? '正文生成中。' : state.status);
         status.setAttribute('role', 'status');
         contents.push(status);
+    }
+    if (!readOnly && !state.pending && state.diagnosis
+        && (state.diagnosis.output || state.diagnosis.reason || state.diagnosis.kind === 'truncated')) {
+        contents.push(renderDiagnosis(state.diagnosis));
     }
     panelBody.replaceChildren(...contents);
     if (oldTranscript?.dataset.anchor === transcript.dataset.anchor) {
@@ -572,36 +670,95 @@ function schedule() {
     });
 }
 
+function storySignal() {
+    const ctx = host.context();
+    const flags = [ctx?.is_send_press, ctx?.isGenerating, ctx?.is_generate_in_progress, ctx?.generationInProgress,
+        ctx?.streamingInProgress, window.is_send_press];
+    if (flags.includes(true)) return true;
+    const send = document.getElementById('send_but');
+    if (send?.matches('.fa-stop, .fa-circle-stop, [data-mode="stop"]')
+        || send?.querySelector('.fa-stop, .fa-circle-stop')) return true;
+    const stop = document.querySelector('#mes_stop, #mes_stop_btn, #stop_button');
+    if (stop) {
+        const style = window.getComputedStyle(stop);
+        return stop.getClientRects().length > 0 && style.visibility !== 'hidden' && style.opacity !== '0';
+    }
+    return flags.includes(false) ? false : null;
+}
+
+function finishStory() {
+    window.clearTimeout(storyMonitor);
+    storyMonitor = null;
+    storyIdleSince = null;
+    storySawActive = false;
+    state.busy = false;
+    host.clearHandoff();
+    schedule();
+}
+
+function monitorStory() {
+    window.clearTimeout(storyMonitor);
+    if (!host.isSideRequest()) {
+        const signal = storySignal();
+        if (signal === true) {
+            storySawActive = true;
+            storyIdleSince = null;
+            if (!state.busy) {
+                state.busy = true;
+                schedule();
+            }
+        } else if (signal === false && state.busy) {
+            storyIdleSince ??= Date.now();
+            if (Date.now() - storyIdleSince >= (storySawActive ? 1000 : 4000)) {
+                finishStory();
+                return;
+            }
+        } else {
+            storyIdleSince = null;
+        }
+    }
+    if (state.busy) storyMonitor = window.setTimeout(monitorStory, 250);
+}
+
 function init(attempt = 0) {
     if (bound) return;
     const ctx = host.context();
-    if (!ctx?.eventSource || !ctx.eventTypes || !document.querySelector('#chat')) {
+    if (!ctx?.eventSource || !ctx.eventTypes || !document.querySelector('#chat') || !document.querySelector('#send_form')) {
         if (attempt < 120) window.setTimeout(() => init(attempt + 1), 250);
         return;
     }
     bound = true;
     const events = ctx.eventTypes;
     const on = (key, listener) => { if (events[key]) ctx.eventSource.on(events[key], listener); };
+    const sendForm = document.querySelector('#send_form');
+    if (sendForm) {
+        const nativeControls = new MutationObserver(monitorStory);
+        nativeControls.observe(sendForm, { attributes: true, subtree: true, childList: true,
+            attributeFilter: ['class', 'style', 'hidden', 'data-mode'] });
+        const stop = document.querySelector('#mes_stop, #mes_stop_btn, #stop_button');
+        if (stop && !sendForm.contains(stop)) nativeControls.observe(stop, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    }
     on('CHAT_CHANGED', () => {
         state.target = null;
-        state.busy = false;
         state.snapshot = null;
-        host.clearHandoff();
-        schedule();
+        state.diagnosis = null;
+        finishStory();
     });
     on('GENERATION_AFTER_COMMANDS', (type, options, dryRun) => {
         if (dryRun || host.isSideRequest() || (type && !['normal', 'continue', 'regenerate', 'swipe', 'group_chat'].includes(type))) return;
         state.busy = true;
+        storyIdleSince = null;
         try { host.onGeneration(type, options, dryRun); } catch (error) { console.warn('楼内对话交接失败', error); }
+        monitorStory();
         schedule();
     });
     for (const key of ['GENERATION_ENDED', 'GENERATION_STOPPED']) on(key, generation => {
         if (typeof generation === 'string' && generation.startsWith('story-sidecar-')) return;
-        state.busy = false;
-        host.clearHandoff();
-        schedule();
+        if (host.isSideRequest() && !state.busy) return;
+        finishStory();
     });
     for (const key of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MORE_MESSAGES_LOADED']) on(key, schedule);
+    monitorStory();
     schedule();
 }
 

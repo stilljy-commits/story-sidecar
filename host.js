@@ -1,5 +1,6 @@
 import { STORE, PROMPT_ID, anchorAt, buildSnapshot, endingExcerpt, handoffPrompt, latestFloor, storyScene, storyText } from './core.js';
 import { chronicleMemory } from './memory.js';
+import { apiIssue, completionResult, directModels, generateDirect } from './api.js';
 
 export function createHost(window) {
     const context = () => window.SillyTavern?.getContext?.();
@@ -189,43 +190,64 @@ export function createHost(window) {
         return snapshot;
     }
 
-    async function generate(messages, maxTokens = 1050, customApi = {}) {
+    async function generate(messages, maxTokens, config = {}) {
         const api = helper();
-        if (typeof api?.generateRaw !== 'function') throw new Error('请启用酒馆助手，并在酒馆里连接聊天补全 API。');
+        const direct = ['gemini', 'direct'].includes(config.source);
+        if (!direct && typeof api?.generateRaw !== 'function') throw new Error('请启用酒馆助手，并在酒馆里连接聊天补全 API。');
         if (sideRequest) throw new Error('已有一条楼内对话在生成。');
         const id = `story-sidecar-${Date.now().toString(36)}`;
         sideRequest = true;
+        const controller = new AbortController();
         let timer;
         try {
             const timeout = new Promise((_resolve, reject) => {
                 timer = window.setTimeout(() => {
-                    reject(new Error('楼内回复超时，请重试。'));
-                    void Promise.resolve().then(() => api.stopGenerationById?.(id)).catch(() => {});
+                    reject(apiIssue('connection', '楼内回复超时。'));
+                    controller.abort();
+                    if (!direct) void Promise.resolve().then(() => api.stopGenerationById?.(id)).catch(() => {});
                 }, 90000);
             });
-            return await Promise.race([timeout, api.generateRaw({
+            const customApi = {
+                ...(config.source === 'openai' ? { source: 'openai', apiurl: config.apiurl, model: config.model, key: config.key } : {}),
+                ...(maxTokens ? { max_tokens: maxTokens } : {}),
+            };
+            const reply = direct ? generateDirect(window, config, messages, maxTokens, controller.signal) : Promise.resolve(api.generateRaw({
                 generation_id: id,
                 should_silence: true,
                 should_stream: false,
                 max_chat_history: 0,
-                custom_api: { ...customApi, max_tokens: maxTokens },
+                ...(Object.keys(customApi).length ? { custom_api: customApi } : {}),
+                should_return_reasoning: true,
                 ordered_prompts: messages,
-            })]);
+            })).then(completionResult);
+            return await Promise.race([timeout, reply]);
+        } catch (error) {
+            const redact = value => config.key ? String(value ?? '').split(config.key).join('［密钥］') : String(value ?? '');
+            if (error?.code && ['blocked', 'refusal', 'format', 'connection'].includes(error.code)) {
+                throw apiIssue(error.code, redact(error.message), redact(error.output), redact(error.reason));
+            }
+            const message = redact(error?.message || error);
+            if (/content[_ -]?(?:filter|policy)|安全(?:策略|拦截)|moderation/i.test(message)) {
+                throw apiIssue('blocked', '接口报告内容拦截。', '', message.slice(0, 140));
+            }
+            if (direct && error instanceof TypeError) throw apiIssue('connection', '浏览器无法直连接口，请检查网络和该服务的跨域支持。');
+            throw apiIssue('connection', message || '酒馆未返回可用的接口响应。');
         } finally {
             window.clearTimeout(timer);
             sideRequest = false;
         }
     }
 
-    async function listModels({ apiurl, key }) {
+    async function listModels(config) {
         const api = helper();
+        if (['gemini', 'direct'].includes(config.source)) return directModels(window, config, AbortSignal.timeout(20000));
         if (typeof api?.getModelList !== 'function') throw new Error('当前酒馆助手未提供模型列表接口。');
         let timer;
         try {
             const timeout = new Promise((_, reject) => {
                 timer = window.setTimeout(() => reject(new Error('模型列表请求超时。')), 20000);
             });
-            return await Promise.race([Promise.resolve(api.getModelList({ apiurl, key })), timeout]);
+            return await Promise.race([Promise.resolve(api.getModelList({ apiurl: config.apiurl, key: config.key })), timeout]);
         } finally {
             window.clearTimeout(timer);
         }
@@ -233,8 +255,8 @@ export function createHost(window) {
 
     async function testApi(config) {
         const result = await generate([{ role: 'user', content: '这是一次连接测试。请只回复 SIDECAR_OK。' }], 256, config);
-        const text = typeof result === 'string' ? result : result?.text || result?.content;
-        if (typeof text !== 'string' || !text.trim()) throw new Error('接口没有返回任何测试文本。');
+        const text = result.text;
+        if (!text.trim()) throw new Error(result.truncated ? '测试达到输出上限，未返回正文。' : '接口没有返回任何测试文本。');
         return /\bSIDECAR_OK\b/.test(text);
     }
 

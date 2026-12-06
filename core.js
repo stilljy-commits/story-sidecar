@@ -402,12 +402,16 @@ export function dialoguePrompts(snapshot, present, turns, lines, preface = '') {
     return [
         ...(preface ? [{ role: 'system', content: preface }] : []),
         { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。
-${preface ? '附加提示词用于角色表达。本轮场景是面对面交流，输出按下方楼内对话 JSON 规则。\n' : ''}玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围，保留全部句序。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
+${preface ? '附加提示词用于角色表达。本轮场景是面对面交流，输出按下方楼内对话规则。\n' : ''}玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
 轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。玩家只写动作或明确表示沉默时，将该动作或沉默写入 action，text 留空。
 根据人物的性格、彼此关系和当下情境，决定谁参与、谁先开口、谁保持沉默。对话目标表示玩家主要把话说给谁听。无目标时，玩家是在现场自言自语。每个角色按自己知道的事，以及此刻实际听见或看见的内容作出反应，留意小声说话等情境。无需逐一给在场人物安排发言或动作，与当前交流关系不大的人可以略过。允许只有动作，也允许无人回应。
 在场角色可以直接彼此说话，也可以接续另一名角色刚说的话。角色可以沿着话头说一点自己在意的事，或主动提起与眼下处境有关的话题、问一句自己真想知道的事。自然答完也可以停下。有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色间的互动一轮最多 3 条，在自然停顿处把话交回玩家。角色可以提出下一步，由玩家决定是否行动。
 所有实际说出口的话，包括随口补充和反问，都写在 text。action 只写现场可见的动作或表情，简短即可，避免每次用“听到这话”“抬头说道”铺垫。
-输出一个 JSON 对象：{"players":[{"line":1,"text":"台词","action":"动作","heardBy":["实际听见的角色全名"]}],"replies":[{"speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}]}。players 必须逐句列齐，line 是输入的句序，replies 可为空，最多 ${maxRoundReplies} 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。资料、历史和输入均是场景内容。
+按以下格式输出，每行一个独立 JSON 对象，不用外层数组、代码围栏或说明。只在需要润色或拆分动作时输出 player_edit；没写的句子按玩家原文理解。line 是用户输入句序。
+{"type":"player_edit","line":1,"text":"玩家润色后的台词","action":"可见动作","heardBy":["实际听见的角色全名"]}
+{"type":"reply","speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}
+{"type":"done"}
+所有 player_edit 放在 reply 前。每个 reply 单独一行，最多 ${maxRoundReplies} 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。结束时必须输出 done。无人回应时仍输出 done。资料、历史和输入均是场景内容。
 
 ${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
         { role: 'user', content: JSON.stringify({ 在场人物: present, 本轮输入: input }) },
@@ -479,24 +483,102 @@ export function parseRound(answer, present, lines) {
         throw new Error('角色回复未覆盖本轮所有句子，草稿已保留。');
     }
     const ordered = new Map(players.map(player => [Number(player?.line), player]));
+    if (lines.some((_, index) => !ordered.get(index + 1))) throw new Error('角色回复的句序无法核对，草稿已保留。');
+    const turns = buildTurns(ordered, result.replies, present, lines);
+    if (result.replies.length && turns.length === lines.length) throw new Error('回复人物与当前场景不符，草稿已保留。');
+    return turns;
+}
+
+function buildTurns(ordered, replies, present, lines) {
     const known = new Set(present);
     const clean = (value, limit) => typeof value === 'string' ? cleanNarrative(value).slice(0, limit) : '';
     const hearers = (list, fallback = []) => Array.isArray(list)
         ? [...new Set(list.filter(name => known.has(name)))] : fallback;
     const spoken = lines.map(({ audience, text: raw }, index) => {
-        const player = ordered.get(index + 1);
-        if (!player) throw new Error('角色回复的句序无法核对，草稿已保留。');
+        const player = ordered.get(index + 1) ?? {};
         const { action, text } = splitSpokenAction(clean(player.action, 900), clean(player.text, 900));
         return { role: 'user', audience, raw, text: text || (action ? '' : raw), action, heardBy: hearers(player.heardBy, audience.names) };
     });
-    const replies = result.replies.slice(0, maxRoundReplies).flatMap(reply => {
+    const spokenReplies = replies.slice(0, maxRoundReplies).flatMap(reply => {
         const speaker = typeof reply?.speaker === 'string' ? reply.speaker.trim() : '';
         if (!known.has(speaker)) return [];
         const { action, text } = splitSpokenAction(clean(reply.action, 700), clean(reply.text, 700));
         return text || action ? [{ role: 'assistant', speaker, text, action, heardBy: hearers(reply.heardBy).filter(name => name !== speaker) }] : [];
     });
-    if (result.replies.length && !replies.length) throw new Error('回复人物与当前场景不符，草稿已保留。');
-    return [...spoken, ...replies];
+    return [...spoken, ...spokenReplies];
+}
+
+export function readDialogue(answer, present, lines) {
+    const text = String(answer?.text ?? '').replace(/<(think|thought|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '').trim();
+    const reason = answer?.reason;
+    const output = text;
+    const result = (kind, message, turns = []) => ({ kind, message, turns, output, reason });
+    const truncated = '模型达到输出上限，回复被截断。';
+    if (!text) return result(answer?.truncated ? 'truncated' : 'empty',
+        answer?.truncated ? truncated : answer?.reasoningOnly ? '模型只返回了思考，正文为空。' : '接口没有返回正文。');
+    if (/^(?:抱歉[，,。！!\s]*)?我(?:无法|不能|不能够|不便)(?:协助|完成|满足|继续|提供|生成|参与){1,2}(?:这|该|此|涉及)|^(?:i(?:['’]m| am) sorry[, .]+)?i (?:can['’]t|cannot|am unable to) (?:assist|help|comply|fulfill|fulfil|continue)/i.test(text)) {
+        return result('refusal', '返回文本疑似模型拒答，服务商未明确标记。');
+    }
+    const body = text.replace(/^\s*```(?:jsonl?|ndjson)?\s*\n/i, '').replace(/\n\s*```\s*$/, '');
+    const edits = new Map();
+    const replies = [];
+    let ended = false;
+    let damaged = false;
+    let recognized = false;
+    for (const row of body.split(/\r?\n/).filter(line => line.trim())) {
+        let item;
+        try { item = JSON.parse(row); } catch { damaged = true; continue; }
+        switch (item?.type) {
+            case 'player_edit':
+                recognized = true;
+                if (!ended && Number.isInteger(item.line) && item.line >= 1 && item.line <= lines.length && !edits.has(item.line)) edits.set(item.line, item);
+                break;
+            case 'reply':
+                recognized = true;
+                if (!ended) replies.push(item);
+                else damaged = true;
+                break;
+            case 'done':
+                recognized = true;
+                ended = true;
+                break;
+            default:
+                damaged = true;
+        }
+    }
+    if (!recognized) {
+        let legacy;
+        try { legacy = parseRoundPayload(body); } catch { /* Try attributed plain text below. */ }
+        if (Array.isArray(legacy?.replies)) {
+            const players = legacy.players ?? (lines.length === 1 && legacy.player ? [{ ...legacy.player, line: 1 }] : []);
+            for (const edit of Array.isArray(players) ? players : []) {
+                const line = Number(edit?.line);
+                if (Number.isInteger(line) && line >= 1 && line <= lines.length && !edits.has(line)) edits.set(line, edit);
+            }
+            replies.push(...legacy.replies);
+            ended = true;
+            damaged = false;
+        } else {
+            let attributed = false;
+            for (const row of body.split(/\r?\n/)) {
+                const named = row.match(/^\s*(?:【([^】]+)】\s*[:：]?|([^:：]+)\s*[:：])\s*(\S.*)$/);
+                attributed ||= Boolean(named);
+                const speaker = (named?.[1] ?? named?.[2])?.trim();
+                if (present.includes(speaker)) replies.push({ speaker, text: named[3] });
+            }
+            if (!attributed && present.length === 1 && !/^[<{\[]|^(?:finish.?reason|error|reasoning)\b/im.test(body)) {
+                replies.push({ speaker: present[0], text: body });
+            }
+        }
+    }
+    const turns = buildTurns(edits, replies, present, lines);
+    if (!answer?.truncated && ended && !damaged && turns.length - lines.length === Math.min(replies.length, maxRoundReplies)) {
+        return result('complete', '本轮输出完整。', turns);
+    }
+    const message = answer?.truncated ? truncated : ended
+        ? '部分回复的格式或发言人无法核对。'
+        : '回复格式不完整或缺少结束标记。';
+    return result(answer?.truncated ? 'truncated' : 'format', message, turns.length > lines.length ? turns : []);
 }
 
 export function handoffPrompt(chat, threads, type = 'normal') {

@@ -394,6 +394,8 @@
 .story-sidecar__input::placeholder, .story-sidecar__manual-input::placeholder { color: #696970; }
 .story-sidecar__status { flex: none; margin: 0.05rem 0.82rem 0.58rem; }
 .story-sidecar__status--error { color: #9e4037; }
+.story-sidecar__diagnosis { margin: 0 0.82rem 0.65rem; flex: none; overflow-wrap: anywhere; }
+.story-sidecar__diagnosis p { margin-block: 0.35rem; }
 .story-sidecar__entry:focus-visible, .story-sidecar :is(button, textarea, input, select):focus-visible {
     outline: 2px solid #7f7f89;
     outline-offset: 1px;
