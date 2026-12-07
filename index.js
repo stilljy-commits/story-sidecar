@@ -545,12 +545,14 @@ function render() {
     contextButton.setAttribute('aria-controls', 'story-sidecar-context');
     const settings = button('设置', () => appearance.showModal());
     settings.setAttribute('aria-haspopup', 'dialog');
+    const assistantButton = button('助手', event => assistant?.open(event.currentTarget));
+    assistantButton.setAttribute('aria-controls', 'story-sidecar-assistant');
     const close = button('收起', () => { state.target = null; refresh(); }, state.pending || aiLoading);
     const loadDisabled = state.pending || state.busy || Boolean(inspection);
     toolbar.append(contextButton,
         button(inspection && !aiLoading ? '正在读取…' : '本地加载', () => void inspect('local'), loadDisabled),
         button(aiLoading ? 'AI 识别中…' : 'AI 补识别', () => void inspect('ai'), loadDisabled));
-    toolbar.append(settings, close);
+    toolbar.append(assistantButton, settings, close);
     header.append(toolbar);
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');

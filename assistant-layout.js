@@ -14,18 +14,19 @@ export function assistantLayout(root, trigger, panel) {
     }
 
     function move(left, top) {
-        root.style.left = `${clamp(left, window.innerWidth - trigger.offsetWidth - 8)}px`;
-        root.style.top = `${clamp(top, window.innerHeight - trigger.offsetHeight - 8)}px`;
+        root.style.left = `${clamp(left, window.innerWidth - root.offsetWidth - 8)}px`;
+        root.style.top = `${clamp(top, window.innerHeight - root.offsetHeight - 8)}px`;
         root.style.right = 'auto';
         root.style.bottom = 'auto';
     }
 
     function place() {
+        if (root.hidden) return;
         if (!drag?.moved && Number.isFinite(position?.x) && Number.isFinite(position?.y)) {
             move(position.x * window.innerWidth, position.y * window.innerHeight);
         }
         if (panel.hidden) return;
-        const anchor = trigger.getBoundingClientRect();
+        const anchor = root.getBoundingClientRect();
         const box = panel.getBoundingClientRect();
         const above = anchor.top - 10;
         const below = window.innerHeight - anchor.bottom - 10;
