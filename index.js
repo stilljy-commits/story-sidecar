@@ -2,23 +2,28 @@ import { audienceLabel, branchKeys, dialoguePrompts, latestFloor, readDialogue, 
 import { createHost } from './host.js';
 import { createAppearance } from './appearance.js';
 import { createAssistant } from './assistant.js';
+import { usageLabel } from './api.js';
 
 const host = createHost(window);
 const drafts = new Map();
 const state = { target: null, pending: false, reveal: null, busy: false, snapshot: null, inspection: null, showContext: false, status: '', error: false,
-    optimistic: [], diagnosis: null };
+    optimistic: [], diagnosis: null, lastUsage: null };
 const root = document.createElement('section');
 root.className = 'story-sidecar';
 root.setAttribute('aria-label', '楼内对话');
 const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
-const { dialog: appearance, defaultStyle, generation } = createAppearance(root, { ...host, testScene });
+let assistant;
+const { dialog: appearance, defaultStyle, generation, showAssistantFloating } = createAppearance(root, {
+    ...host, testScene,
+    refreshAssistant: () => assistant?.refresh(),
+    resetAssistantPosition: () => assistant?.resetPosition(),
+});
 let queued = false;
 let bound = false;
 let observedChat = null;
 let observer = null;
-let assistant;
 let storyMonitor;
 let storyIdleSince;
 let storySawActive = false;
@@ -254,6 +259,7 @@ async function send(largerBudget = false) {
         const baseline = currentTokens(config) || Number(document.getElementById('openai_max_tokens')?.value) || 3000;
         const tokens = largerBudget ? Math.min(65536, Math.max(baseline, previous?.tokens ?? 0) * 2) : currentTokens(config);
         const answer = await host.generate(prompts, tokens, config);
+        state.lastUsage = { id: target.id, key: target.key, usage: answer.usage };
         if (!writable(target)) throw new Error('正文正在变化。');
         const result = readDialogue(answer, present, lines);
         if (result.kind === 'complete') {
@@ -463,6 +469,9 @@ function renderContext() {
     const snapshot = state.snapshot;
     if (!snapshot) return inspector;
     tools.prepend(element('span', 'story-sidecar__meta', `${snapshot.storyCount} 段正文 · ${snapshot.loreCount} 条世界书`));
+    if (state.lastUsage && state.lastUsage.id === state.target?.id && state.lastUsage.key === state.target?.key) {
+        inspector.append(element('p', 'story-sidecar__meta', usageLabel(state.lastUsage.usage)));
+    }
     const previous = new Set(Array.from(panelBody.querySelectorAll('.story-sidecar__inspector details[open]'), item => item.dataset.section));
     for (const text of snapshot.notices) inspector.append(element('p', 'story-sidecar__meta', text));
     for (const [i, section] of snapshot.sections.entries()) {
@@ -743,7 +752,7 @@ function init(attempt = 0) {
     }
     bound = true;
     assistant = createAssistant(host, {
-        generation, getAppearance: () => root.style,
+        generation, getAppearance: () => root.style, showAssistantFloating,
         writable: target => !state.pending && state.inspection?.kind !== 'ai' && !host.isSideRequest() && writable(target),
     });
     host.setAssistantProfile(assistant.profile);

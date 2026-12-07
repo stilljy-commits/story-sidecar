@@ -7,6 +7,34 @@ export function apiIssue(code, message, output = '', reason = '') {
     return Object.assign(new Error(message), { code, output, reason });
 }
 
+function responseUsage(value, data) {
+    const usage = data?.usage ?? value?.usage;
+    const google = data?.usageMetadata ?? value?.usageMetadata;
+    const count = (...values) => values.find(value => Number.isSafeInteger(value) && value >= 0);
+    const cached = count(usage?.prompt_cache_hit_tokens, usage?.prompt_tokens_details?.cached_tokens,
+        usage?.input_tokens_details?.cached_tokens, usage?.cache_read_input_tokens, google?.cachedContentTokenCount);
+    const providerMiss = count(usage?.prompt_cache_miss_tokens);
+    const input = count(usage?.prompt_tokens, google?.promptTokenCount,
+        Number.isSafeInteger(usage?.input_tokens) && Number.isSafeInteger(usage?.cache_read_input_tokens)
+            ? usage.input_tokens + usage.cache_read_input_tokens + (count(usage?.cache_creation_input_tokens) ?? 0)
+            : usage?.input_tokens,
+        cached !== undefined && providerMiss !== undefined ? cached + providerMiss : undefined);
+    const uncached = count(providerMiss, input !== undefined && cached !== undefined ? input - cached : undefined);
+    const output = count(usage?.completion_tokens, usage?.output_tokens, google?.candidatesTokenCount);
+    return { input, cached, uncached, output };
+}
+
+export function usageLabel(usage) {
+    const { input, cached, uncached, output } = usage ?? {};
+    return [
+        '上次请求',
+        input !== undefined && `输入 ${input}`,
+        cached === undefined ? '接口未返回缓存命中数据' : `缓存命中 ${cached}`,
+        uncached !== undefined && `未命中 ${uncached}`,
+        output !== undefined && `输出 ${output}`,
+    ].filter(Boolean).join(' · ') + ([input, cached, uncached, output].some(value => value !== undefined) ? '（tokens）' : '');
+}
+
 export function completionResult(value) {
     if (typeof value === 'string') return { text: value };
     const data = value?.data ?? value;
@@ -22,7 +50,7 @@ export function completionResult(value) {
     }
     const refusal = choice?.message?.refusal ?? data?.refusal;
     if (typeof refusal === 'string' && refusal.trim()) throw apiIssue('refusal', '模型明确拒绝了本轮请求。', refusal, reason);
-    return { text, reason, truncated: limitReasons.test(reason), reasoningOnly: !text.trim() && Boolean(
+    return { text, reason, usage: responseUsage(value, data), truncated: limitReasons.test(reason), reasoningOnly: !text.trim() && Boolean(
         data?.reasoning || choice?.message?.reasoning_content || (Array.isArray(parts) && parts.some(part => part?.thought)),
     ) };
 }

@@ -1,4 +1,4 @@
-import { anchorAt, branchKeys, latestFloor, storyText } from './core.js';
+import { anchorAt, branchKeys, latestFloor, promptReferences, storyText } from './core.js';
 
 export const defaultAssistant = {
     name: '夭夭', source: '', size: 48,
@@ -101,9 +101,9 @@ export function assistantHandoff(chat, records, type) {
 }
 
 export function assistantPrompts({ profile, source, snapshot, branch, question, preface = '' }) {
-    const priority = snapshot.sections.filter(({ title }) => /^(?:世界书|相关旧正文|数据库|场景状态)/.test(title));
-    const references = [...new Set([...priority, ...snapshot.sections])]
-        .map(({ title, value }) => `【${title}】\n${value}`).join('\n\n').slice(0, 23000);
+    const { stable, current } = promptReferences(snapshot.sections);
+    const background = stable.slice(0, 16000);
+    const retrieved = current.slice(0, 23000 - background.length);
     const held = inventoryContext(branch.inventory, question, 2000);
     const messages = [
         ...(preface ? [{ role: 'system', content: preface }] : []),
@@ -117,17 +117,18 @@ ${source ? source + '\n' : ''}${profile.persona}
 
 人设的性格、语气和能力用于塑造助手。当旧的人设提到现身、接触他人或行动时，按本次私聊助手的形态理解，涉及世界变化先明确交付或建议，等玩家确认。
 
-【玩家现持有道具】
-${held || '暂无'}
-
-以下是可查询的作品资料：
-${references}` },
+以下是当前作品和场景的资料：
+${background}` },
     ];
     for (const turn of branch.turns.slice(-9)) {
         messages.push({ role: 'user', content: turn.question.slice(0, 1600) });
         messages.push({ role: 'assistant', content: turn.reply.slice(0, 2200) });
     }
-    messages.push({ role: 'user', content: question });
+    messages.push({ role: 'user', content: [
+        `【玩家现持有道具】\n${held || '暂无'}`,
+        retrieved && `【本轮检索资料】\n${retrieved}`,
+        `【玩家本轮的问题】\n${question}`,
+    ].filter(Boolean).join('\n\n') });
     return messages;
 }
 

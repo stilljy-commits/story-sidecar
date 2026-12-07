@@ -41,6 +41,15 @@ export function assistantLayout(root, trigger, panel) {
         place();
     }
 
+    function resetPosition() {
+        position = undefined;
+        drag = undefined;
+        suppressClick = false;
+        for (const side of ['top', 'right', 'bottom', 'left']) root.style.removeProperty(side);
+        save();
+        place();
+    }
+
     trigger.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0) return;
         suppressClick = false;
@@ -78,5 +87,5 @@ export function assistantLayout(root, trigger, panel) {
     }, true);
     window.addEventListener('resize', place);
     preview(size.width, size.height);
-    return { size, place, preview, resize(width, height) { size.width = width; size.height = height; preview(width, height); save(); } };
+    return { size, place, preview, resetPosition, resize(width, height) { size.width = width; size.height = height; preview(width, height); save(); } };
 }

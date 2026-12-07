@@ -242,7 +242,7 @@ export function createHost(window) {
             });
             if (memory.length) {
                 memoryScopes.set(tables, memoryScope);
-                snapshot.sections.push(...memory);
+                snapshot.sections.push(...memory.map(section => ({ ...section, requestLocal: true })));
             }
         } catch {
             snapshot.notices.push('数据库资料暂未读取到，当前使用本楼已有资料。');
@@ -320,7 +320,9 @@ export function createHost(window) {
             targets, query, notices, userName: ctx.name1, aiPeople, assistant: options.assistant, ...variables,
         });
         const prior = scenePackets(rows, thread, options.assistant ? target.floor : target.floor - 1, query);
-        for (const packet of prior) snapshot.sections.push({ title: `此前现场对话 · 第 ${packet.floor} 楼`, value: packet.text });
+        for (const packet of prior) {
+            snapshot.sections.push({ title: `此前现场对话 · 第 ${packet.floor} 楼`, value: packet.text, requestLocal: true });
+        }
         if (!options.assistant && presence(target.floor)) {
             const profile = assistantProfile();
             if (profile?.name && !snapshot.people.some(person => person.name === profile.name)) {

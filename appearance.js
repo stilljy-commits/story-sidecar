@@ -74,7 +74,7 @@ export function createAppearance(root, operations) {
     expressionLabel.append(expressionName, mode);
     const help = document.createElement('p');
     help.id = 'story-sidecar-expression-help';
-    help.textContent = '轻修原意保留你的用词和动作，只顺一下句子。情境润色让措辞和节奏更贴近场景，保留你的意图。用于新写的句子。';
+    help.textContent = '轻修原意基本保留台词的用词，情境润色会根据人设和现场调整措辞。两种都保留你写的动作，只输入台词时会视情境补一点动作或神态。用于新写的句子。';
     expressionRow.append(expressionLabel, help);
     conversationPage.append(expressionRow, ...generation.sections);
 
@@ -130,6 +130,28 @@ export function createAppearance(root, operations) {
     heightRow.append(heightLabel, slider, percentage);
     displayPage.append(heightRow);
 
+    const assistantRow = document.createElement('div');
+    assistantRow.className = 'story-sidecar__setting-row story-sidecar__setting-assistant';
+    const assistantLabel = document.createElement('label');
+    const assistantFloating = document.createElement('input');
+    assistantFloating.type = 'checkbox';
+    assistantFloating.defaultChecked = true;
+    assistantFloating.checked = saved?.assistantFloating !== false;
+    assistantLabel.append(assistantFloating, '显示助手悬浮窗');
+    const resetAssistant = document.createElement('button');
+    resetAssistant.type = 'button';
+    resetAssistant.className = 'story-sidecar__button';
+    resetAssistant.textContent = '重置位置';
+    const assistantStatus = document.createElement('span');
+    assistantStatus.className = 'story-sidecar__meta story-sidecar__setting-assistant-status';
+    assistantStatus.setAttribute('role', 'status');
+    resetAssistant.addEventListener('click', () => {
+        operations.resetAssistantPosition();
+        assistantStatus.textContent = '已恢复默认位置。';
+    });
+    assistantRow.append(assistantLabel, resetAssistant, assistantStatus);
+    displayPage.append(assistantRow);
+
     function apply() {
         percentage.textContent = `${slider.value}%`;
         root.style.setProperty('--sidecar-height', `${slider.value}dvh`);
@@ -149,6 +171,7 @@ export function createAppearance(root, operations) {
         value.height = slider.valueAsNumber;
         value.background = background.value;
         value.style = mode.value;
+        value.assistantFloating = assistantFloating.checked;
         value.generation = generation.preferences();
         try {
             window.localStorage.setItem(storageKey, JSON.stringify(value));
@@ -166,6 +189,7 @@ export function createAppearance(root, operations) {
         form.reset();
         generation.resetProviderStatus();
         apply();
+        operations.refreshAssistant();
         persist();
     });
     const done = document.createElement('button');
@@ -175,6 +199,8 @@ export function createAppearance(root, operations) {
     footer.append(reset, done);
     form.append(title, tabs, fields, footer);
     form.addEventListener('input', apply);
+    assistantFloating.addEventListener('change', () => operations.refreshAssistant());
+    dialog.addEventListener('close', () => { assistantStatus.textContent = ''; });
     form.addEventListener('change', () => {
         generation.sync();
         persist();
@@ -189,5 +215,5 @@ export function createAppearance(root, operations) {
     dialog.append(form);
     root.append(dialog);
     apply();
-    return { dialog, defaultStyle: () => mode.value, generation };
+    return { dialog, defaultStyle: () => mode.value, generation, showAssistantFloating: () => assistantFloating.checked };
 }

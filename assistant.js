@@ -1,6 +1,7 @@
 import { assistantPrompts, branchAssistant, defaultAssistant, readAssistantAnswer } from './assistant-data.js';
 import { latestFloor } from './core.js';
 import { assistantLayout } from './assistant-layout.js';
+import { usageLabel } from './api.js';
 
 const profileKey = 'story_sidecar_assistant_profiles_v1';
 const globalProfileKey = 'story_sidecar_assistant_global_v1';
@@ -48,7 +49,7 @@ function chatLine(own, name, text) {
     return line;
 }
 
-export function createAssistant(host, { generation, writable, getAppearance }) {
+export function createAssistant(host, { generation, writable, getAppearance, showAssistantFloating }) {
     const stored = load(profileKey, {});
     const legacyProfiles = Object.entries(stored && typeof stored === 'object' ? stored : {});
     const savedGlobal = load(globalProfileKey, null);
@@ -71,6 +72,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     panel.id = 'story-sidecar-assistant';
     panel.setAttribute('aria-label', '助手聊天');
     const trigger = button('', () => panel.hidden ? show() : hide(), 'story-sidecar__assistant-launch');
+    trigger.hidden = true;
     trigger.append(node('span', 'story-sidecar__assistant-symbol'));
     trigger.setAttribute('aria-controls', panel.id);
     trigger.setAttribute('aria-expanded', 'false');
@@ -188,7 +190,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
     function hide() {
         panel.hidden = true;
         trigger.setAttribute('aria-expanded', 'false');
-        trigger.focus({ preventScroll: true });
+        if (!trigger.hidden) trigger.focus({ preventScroll: true });
     }
 
     function showDimensions() {
@@ -298,11 +300,12 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         const key = anchor?.id ?? '';
         const work = host.workKey();
         const profile = getProfile();
-        trigger.hidden = !work;
+        const wasHidden = trigger.hidden;
+        trigger.hidden = !work || !showAssistantFloating();
         trigger.setAttribute('aria-label', `与${profile.name}私聊`);
         trigger.title = `与${profile.name}私聊`;
         name.textContent = profile.name;
-        if (!work && !panel.hidden) hide();
+        if (trigger.hidden && !panel.hidden) hide();
         if (key !== activeChat || work !== activeWork) {
             activeChat = key;
             activeWork = work;
@@ -314,7 +317,10 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
             void migrateSource(work);
             scrollToEnd = true;
         }
-        if (panel.hidden) return;
+        if (panel.hidden) {
+            if (wasHidden && !trigger.hidden) layout.place();
+            return;
+        }
         const appearance = getAppearance();
         for (const property of Array.from(appearance)) root.style.setProperty(property, appearance.getPropertyValue(property));
         panel.dataset.view = activeView;
@@ -364,6 +370,7 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
             if (target()?.id === anchor.id) {
                 input.value = '';
                 const entries = [
+                    node('p', 'story-sidecar__meta', usageLabel(response.usage)),
                     ...snapshot.notices.map(message => node('p', 'story-sidecar__meta', message)),
                     ...snapshot.sections.map(section => {
                         const entry = node('details', 'story-sidecar__details');
@@ -447,5 +454,5 @@ export function createAssistant(host, { generation, writable, getAppearance }) {
         try { saveProfile(); } catch { /* The copied profile remains in memory. */ }
     }
     refresh();
-    return { refresh, profile: getProfile };
+    return { refresh, profile: getProfile, resetPosition: layout.resetPosition };
 }

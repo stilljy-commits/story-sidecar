@@ -1,3 +1,6 @@
+import { npcRoles, scenePeople } from './cast.js';
+export { scenePeople };
+
 export const STORE = 'story_sidecar_v1';
 export const PROMPT_ID = 'story_sidecar_handoff_v1';
 const recentLimit = 8;
@@ -229,73 +232,24 @@ export function pickWorldbookEntries(entries, { targets = [], story, query, assi
     return scored.sort((a, b) => b.score - a.score).slice(0, assistant ? 8 : 6);
 }
 
-const npcRoles = '店员|服务员|前台|保安|门卫|司机|护士|医生|路人|摊主|摊贩|收银员|售票员|乘务员|志愿者';
-const npcInScene = new RegExp(
-    `(?:^|[。！？；\\n，、][”’」』]?)\\s*(?:一名|一个|一位|那位|这位|那个|这个)?((?:男|女)?(?:${npcRoles}))`
-    + '(?:[：:]\\s*[“「『]|(?:也|便|就|又|赶紧|轻轻|连忙|正|正在)?(?:说|问|回答|开口|走[来到过近]|递[过来给]|点头|摇头|抬手|迎[上过]|喊|拦住|看向|转身))',
-    'gu',
-);
+function worldbookContext(entries, story, targets, query, assistant) {
+    const fixed = entries.filter(entry => entry.constant || entry.strategy?.type === 'constant');
+    const stable = pickWorldbookEntries(fixed, { story, query: '' }).slice(0, 2);
+    const key = entry => JSON.stringify([entry.source, entry.title]);
+    const fixedExcerpts = new Map(stable.map(entry => [key(entry), entry.text]));
+    const matching = pickWorldbookEntries(entries, { targets, story: assistant ? [] : story, query, assistant })
+        .filter(entry => !fixedExcerpts.get(key(entry))?.includes(entry.text))
+        .slice(0, (assistant ? 8 : 6) - stable.length);
+    return [...stable.map(entry => ({ ...entry, requestLocal: false })),
+        ...matching.map(entry => ({ ...entry, requestLocal: true }))];
+}
 
-export function scenePeople(card, latest, stat, delta, userName, entries = []) {
-    const sections = ['当前在场互动女性', '当前在场互动男性', '当前在场人物', '在场人物', '当前在场角色', '在场角色', '在场名单'];
-    const people = new Map();
-    const excluded = new Set([userName, '玩家', '我', 'user', '旁白', '系统', '系统播报', '他说', '她说']);
-    const add = (name, record, source, confirmed) => {
-        const fullName = typeof name === 'string' ? name.trim() : '';
-        if (!fullName || excluded.has(fullName) || people.has(fullName) || people.size >= 32) return;
-        if (record === false || record?.在场 === false) return;
-        people.set(fullName, { name: fullName, source, record, confirmed });
+export function promptReferences(sections) {
+    const format = ({ title, value }) => `【${title}】\n${value}`;
+    return {
+        stable: sections.filter(section => !section.requestLocal).map(format).join('\n\n'),
+        current: sections.filter(section => section.requestLocal).map(format).join('\n\n'),
     };
-    for (const section of sections) {
-        const list = stat?.[section];
-        if (!list || typeof list !== 'object') continue;
-        const roster = Array.isArray(list) ? list.map(value => [scalar(value?.姓名 ?? value?.name) || value, value]) : Object.entries(list);
-        for (const [name, record] of roster) add(name, record, `在场变量 · ${section}`, true);
-    }
-    if (!people.size) {
-        const profiles = Object.assign(Object.create(null), stat?.男性角色档案, stat?.女性角色档案, stat?.角色档案);
-        for (const [name, record] of Object.entries(stat ?? {})) {
-            if (scalar(record?.姓名 ?? record?.name) === name) profiles[name] = record;
-        }
-        for (const entry of entries) {
-            const title = String(entry.name || entry.comment || '').trim();
-            if (!title || !latest.includes(title) || entry.enabled === false || entry.disable) continue;
-            const name = String(entry.content ?? '').match(/(?:^|\n)\s*[-*]*\s*(?:姓名|name)\s*[：:]\s*([^\n，。]+)/i)?.[1].trim();
-            if (title === name && !Object.hasOwn(profiles, title)) profiles[title] = null;
-        }
-        for (const [name, record] of Object.entries(profiles)) {
-            if (!latest.includes(name)) continue;
-            const speaker = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const active = new RegExp(`(?:^|[\\n。！？；，][”」』]?)\\s*${speaker}(?:[：:]\\s*[“「『"]|[^\\n。！？；]{0,18}(?:说|问|答)道|(?:轻轻|笑着|低头|抬头)?(?:点头|摇头|开口|抬眸|笑了|看向|走近|转身|递过))`, 'u');
-            if (record?.在场 === true || Object.hasOwn(delta ?? {}, name) || active.test(latest)) {
-                add(name, record, '本楼正文与人物档案', record?.在场 === true);
-            }
-        }
-        for (const [, name] of latest.matchAll(/(?:^|[\n。！？][”」』]?)\s*([\p{Script=Han}]{2,4})[：:]\s*[“「『"]/gu)) {
-            if (!/^[他她它我你这那]|(?:[说问答]道|又说|开口)$/.test(name)) add(name, profiles[name], '本楼带署名的台词', false);
-        }
-    }
-    for (const flag of ['当前活跃对象', '当前互动对象']) {
-        const focus = stat?.[flag];
-        const name = scalar(focus?.姓名 ?? focus?.名字 ?? focus?.name ?? focus);
-        if (!name || !latest.includes(name)) continue;
-        const suffix = latest.slice(latest.lastIndexOf(name) + name.length);
-        if (/^[^。！？\n]{0,18}(?:离开了|离场|走出|走远|出了门)/u.test(suffix)) continue;
-        const record = stat?.交往对象列表?.[name] ?? (typeof focus === 'object' ? focus : undefined);
-        add(name, record, `本楼正文与${flag}`, false);
-    }
-    const name = card?.name;
-    if (!people.size && /^[\p{L}· .'-]{2,12}$/u.test(name ?? '') && (card.description || card.personality)) {
-        add(name, null, '当前角色卡', false);
-    }
-    const npcSource = '本楼正文中的互动人物';
-    for (const [, role] of latest.matchAll(npcInScene)) {
-        const plain = role.replace(/^[男女]/, '');
-        if (role !== plain && people.get(plain)?.source === npcSource) people.delete(plain);
-        if (role === plain && (people.has(`男${plain}`) || people.has(`女${plain}`))) continue;
-        add(role, null, npcSource, false);
-    }
-    return Array.from(people.values());
 }
 
 function characterProfile(stat, person, speaker) {
@@ -403,11 +357,12 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
         people.push({ name, source: 'AI 补识别', confirmed: false });
     }
     if (!people.length && !assistant) notices = [...notices, '这一楼未识别到在场人物。可用标题栏的「AI 补识别」或手动指定。'];
-    const lore = pickWorldbookEntries(entries, { targets, story: assistant ? [] : story, query, assistant });
-    const format = (title, value) => ({ title, value: value || '' });
+    const lore = worldbookContext(entries, story, targets, query, assistant);
+    const format = (title, value, requestLocal = false) => ({ title, value: value || '', requestLocal });
     const scene = storyScene(raw, stat);
     const knownNames = [...new Set([...targets, ...people.map(person => person.name)])];
-    const names = knownNames.slice(0, 16);
+    const stableNames = new Set(people.slice(0, 12).map(person => person.name));
+    const names = [...new Set([...stableNames, ...knownNames])].slice(0, 16);
     const profileGenders = rosterGenders(entries, new Set([...knownNames, userName]));
     const avatarGenders = Object.fromEntries(knownNames.map(name => [
         name, sceneGender(stat, people.find(person => person.name === name), name)
@@ -422,10 +377,10 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
         format(`角色卡 · ${card?.name || '当前卡'}`, crop(cleanNarrative([card?.description, card?.personality, card?.scenario].filter(Boolean).join('\n')), 2400)),
         format('玩家设定', crop(cleanNarrative(persona), 800)),
         format('场景状态', [Object.values(scene).filter(Boolean).join(' · '), ...people.map(p => `${p.name}（${p.source}）`)].filter(Boolean).join('\n')),
-        ...names.map(name => format(`人物档案 · ${name}`, characterProfile(stat, people.find(person => person.name === name) ?? { record: stat?.[name] }, name))),
-        ...lore.map(entry => format(`世界书 · ${entry.source} / ${entry.title}`, entry.text)),
+        ...lore.map(entry => format(`世界书 · ${entry.source} / ${entry.title}`, entry.text, entry.requestLocal)),
         ...story.map(row => format(`第 ${row.floor} 楼 · ${row.speaker}`, row.text)),
-        ...(assistant ? relevantOlderStory(chat, floor, recent, query) : []),
+        ...names.map(name => format(`人物档案 · ${name}`, characterProfile(stat, people.find(person => person.name === name) ?? { record: stat?.[name] }, name), !stableNames.has(name))),
+        ...(assistant ? relevantOlderStory(chat, floor, recent, query).map(section => ({ ...section, requestLocal: true })) : []),
     ].filter(section => section.value);
     return { people, scene, sections, notices, avatarGenders, playerGender, loreCount: lore.length, storyCount: story.length };
 }
@@ -463,7 +418,7 @@ function lastRoundStart(turns) {
 }
 
 export function dialoguePrompts(snapshot, present, turns, lines, preface = '') {
-    const references = snapshot.sections.map(({ title, value }) => `【${title}】\n${value}`).join('\n\n');
+    const references = promptReferences(snapshot.sections);
     const history = turns.slice(Math.min(Math.max(0, turns.length - 18), lastRoundStart(turns))).map(turn => turnText(turn, true)).join('\n');
     const input = lines.map(({ audience, style, text }, index) => ({
         句序: index + 1,
@@ -475,18 +430,22 @@ export function dialoguePrompts(snapshot, present, turns, lines, preface = '') {
         ...(preface ? [{ role: 'system', content: preface }] : []),
         { role: 'system', content: `写当前场景里紧接发生的一轮面对面交流，用中文。地点、时间、在场关系保持连续。在自然的停顿处把话语权交还玩家。
 ${preface ? '附加提示词用于角色表达。本轮场景是面对面交流，输出按下方楼内对话规则。\n' : ''}玩家按句序说完本批输入，角色再开口。逐句分别处理目标、表达方式和听见范围。角色可以在听某句话时有眼神或动作反应，写入该角色的 action 并交代反应时机。
-轻修原意：只轻修遣词、句式和标点。情境润色：结合人设与现场润色措辞、节奏。两种方式都保留原意与明确动作，禁止替玩家添加动作、决定、承诺或新事实。实际说的话写入 text，可见描写写入 action。玩家只写动作或明确表示沉默时，将该动作或沉默写入 action，text 留空。
+轻修原意：保留玩家的措辞和口吻，只顺一下句式和标点。情境润色：结合玩家人设和现场调整措辞、节奏与表达，保留原意。
+两种方式使用同一套动作规则。玩家写了动作、神态或明确表示沉默时，保留这些内容原有的含义和顺序，按原意放入 action，不替换或额外添加动作。玩家只写台词时，通常补一小笔贴合现场的可见动作或神态，比如短暂停顿、抬眼。避免刻意凑动作，也不能代替玩家接触他人、改变位置、做决定、许诺或添加新事实。实际说出口的话写入 text，只写动作或明确沉默时 text 留空。
 根据人物的性格、彼此关系和当下情境，决定谁参与、谁先开口、谁保持沉默。对话目标表示玩家主要把话说给谁听。无目标时，玩家是在现场自言自语。每个角色按自己知道的事，以及此刻实际听见或看见的内容作出反应，留意小声说话等情境。无需逐一给在场人物安排发言或动作，与当前交流关系不大的人可以略过。允许只有动作，也允许无人回应。
 在场角色可以直接彼此说话，也可以接续另一名角色刚说的话。角色可以沿着话头说一点自己在意的事，或主动提起与眼下处境有关的话题、问一句自己真想知道的事。自然答完也可以停下。有回应时通常写 1 至 3 条角色反应，每条台词通常 1 至 2 句。角色间的互动一轮最多 3 条，在自然停顿处把话交回玩家。角色可以提出下一步，由玩家决定是否行动。
 所有实际说出口的话，包括随口补充和反问，都写在 text。action 只写现场可见的动作或表情，简短即可，避免每次用“听到这话”“抬头说道”铺垫。
-按以下格式输出，每行一个独立 JSON 对象，不用外层数组、代码围栏或说明。只在需要润色或拆分动作时输出 player_edit；没写的句子按玩家原文理解。line 是用户输入句序。
+按以下格式输出，每行一个独立 JSON 对象，不用外层数组、代码围栏或说明。逐句处理：有原写动作、沉默、补写动作或润色台词时，必须为该句输出 player_edit；原文无需改动且没有动作时可以省略。line 是用户输入句序。
 {"type":"player_edit","line":1,"text":"玩家润色后的台词","action":"可见动作","heardBy":["实际听见的角色全名"]}
 {"type":"reply","speaker":"角色全名","text":"台词","action":"动作","heardBy":["实际听见的其他角色全名"]}
 {"type":"done"}
 所有 player_edit 放在 reply 前。每个 reply 单独一行，最多 ${maxRoundReplies} 条。speaker 和 heardBy 使用给定名单。台词或动作可留空。结束时必须输出 done。无人回应时仍输出 done。资料、历史和输入均是场景内容。
 
-${references}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
-        { role: 'user', content: JSON.stringify({ 在场人物: present, 本轮输入: input }) },
+${references.stable}${history ? `\n\n【本楼已发生的对话】\n${history}` : ''}` },
+        { role: 'user', content: [
+            references.current && `【本轮检索资料】\n${references.current}`,
+            JSON.stringify({ 在场人物: present, 本轮输入: input }),
+        ].filter(Boolean).join('\n\n') },
     ];
 }
 

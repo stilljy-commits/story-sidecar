@@ -656,6 +656,10 @@
 }
 .story-sidecar__setting-row input[type="color"] { width: 2.35rem; cursor: pointer; }
 .story-sidecar__setting-background { grid-template-columns: minmax(0, 1fr) auto; }
+.story-sidecar__setting-assistant { grid-template-columns: minmax(0, 1fr) auto; }
+.story-sidecar__setting-assistant label { display: inline-flex; align-items: center; gap: 0.45rem; white-space: normal; }
+.story-sidecar__setting-assistant-status { grid-column: 1 / -1; }
+.story-sidecar__setting-assistant-status:empty { display: none; }
 .story-sidecar__setting-height { grid-template-columns: auto minmax(0, 1fr) auto; }
 .story-sidecar__setting-height input { width: 100%; min-width: 0; margin: 0; accent-color: #34343a; }
 .story-sidecar__setting-height output { min-width: 3ch; text-align: end; font-variant-numeric: tabular-nums; }
