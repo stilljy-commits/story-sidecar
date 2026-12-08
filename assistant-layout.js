@@ -1,5 +1,9 @@
 const key = 'story_sidecar_assistant_layout_v1';
 const clamp = (value, top) => Math.min(Math.max(8, top), Math.max(8, value));
+const snap = value => {
+    const scale = window.devicePixelRatio || 1;
+    return Math.round(value * scale) / scale;
+};
 
 export function assistantLayout(root, trigger, panel) {
     let saved;
@@ -14,8 +18,8 @@ export function assistantLayout(root, trigger, panel) {
     }
 
     function move(left, top) {
-        root.style.left = `${clamp(left, window.innerWidth - root.offsetWidth - 8)}px`;
-        root.style.top = `${clamp(top, window.innerHeight - root.offsetHeight - 8)}px`;
+        root.style.left = `${snap(clamp(left, window.innerWidth - root.offsetWidth - 8))}px`;
+        root.style.top = `${snap(clamp(top, window.innerHeight - root.offsetHeight - 8))}px`;
         root.style.right = 'auto';
         root.style.bottom = 'auto';
     }
@@ -32,8 +36,8 @@ export function assistantLayout(root, trigger, panel) {
         const below = window.innerHeight - anchor.bottom - 10;
         const boundLeft = clamp(anchor.right - box.width, window.innerWidth - box.width - 8);
         const preferredTop = above >= box.height || above >= below ? anchor.top - box.height - 10 : anchor.bottom + 10;
-        panel.style.left = `${boundLeft - anchor.left}px`;
-        panel.style.top = `${clamp(preferredTop, window.innerHeight - box.height - 8) - anchor.top}px`;
+        panel.style.left = `${snap(boundLeft)}px`;
+        panel.style.top = `${snap(clamp(preferredTop, window.innerHeight - box.height - 8))}px`;
     }
 
     function preview(width, height) {

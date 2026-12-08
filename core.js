@@ -5,10 +5,14 @@ export const STORE = 'story_sidecar_v1';
 export const PROMPT_ID = 'story_sidecar_handoff_v1';
 const recentLimit = 8;
 const maxRoundReplies = 7;
+const planningBlocks = /<(think|thought|thinking|ThinkingProcess|reasoning|Chain_of_Thought|cot|wave_plan|konatan_planning~?)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const auxiliaryBlocks = /<(details|status|statusbar|status_bar|status_block|status_panel|stat_data|tableEdit|状态栏|状态面板|globalTime|SceneInfo|scene_card|wlog|parallel_line|options|tucao|JSONPatch|Analysis|sh-cot-dialog)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const unfinishedStatus = /(?:^|\n)[ \t]*<(?:statusbar|status_bar|status_block|status_panel|stat_data|状态栏|状态面板|scene_card|wlog|options)(?=[\s>])[^>]*>[\s\S]*?(?=<(?:content|story|narrative|正文)(?=[\s>])|(?![\s\S]))/gi;
 
 export function cleanNarrative(value) {
     return String(value ?? '')
-        .replace(/<(think|thought|thinking|ThinkingProcess|reasoning|wave_plan|wave_weather|globalTime|UpdateVariable)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(planningBlocks, '')
+        .replace(/<(wave_weather|globalTime|UpdateVariable)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
         .replace(/```(?:phchat|phorder|phsocial|json|html|javascript)\b[^\n]*\n[\s\S]*?```/gi, '')
         .replace(/<!--([\s\S]*?)-->/g, '')
         .replace(/<%[\s\S]*?%>/g, '')
@@ -17,15 +21,20 @@ export function cleanNarrative(value) {
         .trim();
 }
 
-const stateField = /^(?:(?:【?(?:角色状态|当前状态|状态栏)】?)(?:\s*[：:]|$)|(?:好感度|黑化值|悔意值|猎艳进度|目标心声|当前任务|任务(?:内容|奖励|进度|更新)|投资对象|预[计期]返利|功法修炼|当前货币|持有金额|专属资源|变量更新|系统播报)\s*[：:])/u;
-const internalField = /^(?:生成\s*img\s*数量|本轮正文字数)\s*[：:]/iu;
+const stateField = /^(?:(?:角色状态|当前状态|状态栏|场景卡)[】）)]?(?:\s*[：:]|$)|(?:好感度|黑化值|悔意值|猎艳进度|目标心声|当前任务|任务(?:内容|奖励|进度|更新)|投资对象|预[计期]返利|功法修炼|当前货币|持有金额|专属资源|变量更新|系统播报|下回合推演|解锁时间|约定日期ETA|死亡角色)\s*[：:])/u;
+const internalField = /^(?:生成\s*img\s*数量|(?:本轮)?正文(?:统计|净)?字数)\s*[：:]|^字数要求\s*[：:]\s*(?:不少于|不低于|约|至少|最多)?\s*\d+\s*字[）)。.\s]*$/iu;
+const optionRow = /^\[(?:最佳|优等|中等|风险)[|｜][^\]\n]+\]$/u;
+
+function statusLabel(line) {
+    return line.trim().replace(/^(?:>\s*|[-*]\s+|\*\*|[【（(])+/u, '');
+}
 
 function stripStatusRows(prose) {
     const lines = prose.split('\n');
     const kept = [];
     for (let i = 0; i < lines.length;) {
-        const plain = lines[i].trim().replace(/^(?:>\s*|[-*]\s+|\*\*|【|（)+/u, '');
-        if (internalField.test(plain)) {
+        const plain = statusLabel(lines[i]);
+        if (internalField.test(plain) || optionRow.test(plain)) {
             i++;
             continue;
         }
@@ -36,7 +45,7 @@ function stripStatusRows(prose) {
         let count = 0;
         let end = i;
         while (end < lines.length) {
-            const field = lines[end].trim().replace(/^(?:>\s*|[-*]\s+|\*\*)+/u, '');
+            const field = statusLabel(lines[end]);
             if (field && !stateField.test(field) && !internalField.test(field)) break;
             if (field) count++;
             end++;
@@ -50,12 +59,14 @@ function stripStatusRows(prose) {
 export function storyText(value) {
     const text = String(value ?? '')
         .replace(/\r\n?/g, '\n')
+        .replace(planningBlocks, '\n')
         .replace(/```[^\n]*\n[\s\S]*?```/g, '')
-        .replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi, '')
-        .replace(/<(details|status|statusbar|status_bar|status_block|status_panel|stat_data|tableEdit|状态栏|状态面板)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi, '\n')
+        .replace(auxiliaryBlocks, '\n')
+        .replace(unfinishedStatus, '\n')
         .replace(/<action\b[^>]*>([\s\S]*?)<\/action\s*>/gi, (block, content) => {
             const lines = content.split('\n').map(line => line.trim()).filter(Boolean);
-            return lines.length > 0 && lines.every(line => /^\[(?:最佳|优等|中等|风险)\|[^\n]+\]$/.test(line)) ? '' : block;
+            return lines.length > 0 && lines.every(line => optionRow.test(line)) ? '' : block;
         })
         .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, '');
     const blocks = [...text.matchAll(/<(content|story|narrative|正文)(?=[\s>])[^>]*>([\s\S]*?)<\/\1\s*>/gi)];
