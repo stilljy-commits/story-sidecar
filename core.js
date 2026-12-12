@@ -1,5 +1,6 @@
 import { npcRoles, scenePeople } from './cast.js';
 export { scenePeople };
+import { sceneInfo, structuredText, trimAppendix } from './scene.js';
 
 export const STORE = 'story_sidecar_v1';
 export const PROMPT_ID = 'story_sidecar_handoff_v1';
@@ -56,7 +57,8 @@ function stripStatusRows(prose) {
     return kept.join('\n').trim();
 }
 
-export function storyText(value) {
+// Keep the v0.5.4 fallback hash stable for swipes without a timestamp.
+function legacyText(value) {
     const text = String(value ?? '')
         .replace(/\r\n?/g, '\n')
         .replace(planningBlocks, '\n')
@@ -74,8 +76,13 @@ export function storyText(value) {
     return stripStatusRows(prose);
 }
 
-export function endingExcerpt(value) {
-    const prose = storyText(value);
+export function storyText(value, marker = '') {
+    const raw = String(value ?? '').replace(planningBlocks, '\n');
+    return trimAppendix(legacyText(structuredText(raw, marker)));
+}
+
+export function endingExcerpt(value, marker) {
+    const prose = storyText(value, marker);
     const paragraphs = prose.split(/\n+/).map(line => line.trim())
         .filter(line => line && !/^[-*_]{3,}$/.test(line));
     const text = paragraphs.join('\n\n');
@@ -136,18 +143,18 @@ export function branchKeys(chat) {
         const candidate = row.swipe_info?.[slot];
         const stamp = candidate?.gen_started ?? candidate?.send_date
             ?? (row.swipes?.length > 1 ? null : row.gen_started ?? row.send_date);
-        const identity = stamp ?? fingerprint(storyText(row.swipes?.[slot] ?? row.mes));
+        const identity = stamp ?? fingerprint(legacyText(row.swipes?.[slot] ?? row.mes));
         lineage = fingerprint(JSON.stringify([lineage, row.name, slot, identity]));
         return `${floor}:${slot}:branch:${lineage}`;
     });
 }
 
-function recentNarrative(chat, floor) {
+function recentNarrative(chat, floor, marker) {
     const recent = [];
     for (let i = Math.min(floor, chat.length - 1); i >= 0 && recent.length < recentLimit; i--) {
         const row = chat[i];
         if (!row || row.is_system) continue;
-        const text = storyText(row.mes);
+        const text = storyText(row.swipes?.[row.swipe_id ?? 0] ?? row.mes, row.is_user ? '' : marker);
         if (text) recent.push({ floor: i, speaker: row.name || (row.is_user ? '玩家' : '旁白'), text });
     }
     return recent.reverse();
@@ -189,7 +196,7 @@ function relevantExcerpt(text, terms, size) {
     return (offset ? '…' : '') + crop(text.slice(offset), size - Number(Boolean(offset)));
 }
 
-function relevantOlderStory(chat, floor, recent, query) {
+function relevantOlderStory(chat, floor, recent, query, marker) {
     const terms = searchTerms(query);
     if (!terms.length) return [];
     const boundary = Math.min(floor, recent[0]?.floor ?? floor);
@@ -201,7 +208,7 @@ function relevantOlderStory(chat, floor, recent, query) {
         if (typeof raw !== 'string') continue;
         const searchable = raw.toLowerCase();
         if (!terms.some(term => searchable.includes(term))) continue;
-        const text = storyText(raw);
+        const text = storyText(raw, row.is_user ? '' : marker);
         const prose = text.toLowerCase();
         const score = terms.filter(term => prose.includes(term)).length;
         if (score >= (terms.length > 1 ? 2 : 1)) matches.push({ index, text, score, speaker: row.name || (row.is_user ? '玩家' : '旁白') });
@@ -343,37 +350,64 @@ function sceneGender(stat, person, name) {
         || (stat?.男性角色档案?.[name] || person?.source.endsWith('当前在场互动男性') ? 'male' : '');
 }
 
-export function storyScene(raw, stat) {
+export function storyScene(raw, stat, info = sceneInfo(raw)) {
     const world = stat?.世界档案 ?? {};
     const stamp = String(raw ?? '').match(/<globalTime\b[^>]*>\s*T_story\s*[：:]\s*([^<\n]+)/i)?.[1] ?? '';
     return {
-        date: scalar(stat?.日期) || scalar(world.日期) || stamp.match(/\d{4}年\d{1,2}月\d{1,2}日/)?.[0] || '',
-        time: scalar(stat?.时间) || scalar(world.时间) || stamp.match(/\b\d{1,2}:\d{2}\b/)?.[0] || '',
-        place: scalar(stat?.位置) || scalar(stat?.环境?.地点) || scalar(world.当前地点),
+        date: info.date || scalar(stat?.日期) || scalar(world.日期) || stamp.match(/\d{4}年\d{1,2}月\d{1,2}日/)?.[0] || '',
+        time: info.time || scalar(stat?.时间) || scalar(world.时间) || stamp.match(/\b\d{1,2}:\d{2}\b/)?.[0] || '',
+        place: info.place || scalar(stat?.位置) || scalar(stat?.环境?.地点) || scalar(world.当前地点),
     };
 }
 
-export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries, targets = [], query, notices = [], userName, aiPeople = [], assistant = false }) {
-    const recent = recentNarrative(chat, floor);
+export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries, targets = [], query, notices = [], userName, aiPeople = [], assistant = false, known = [], marker = '' }) {
+    const recent = recentNarrative(chat, floor, marker);
     const story = trimNarrative(recent);
     const row = chat[floor];
     const raw = row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes;
-    const latest = raw === row?.mes && recent.at(-1)?.floor === floor ? recent.at(-1).text : storyText(raw);
-    const people = scenePeople(card, latest, stat, delta, userName, entries);
+    const latest = recent.at(-1)?.floor === floor ? recent.at(-1).text : storyText(raw, marker);
+    const info = sceneInfo(raw);
+    const scene = storyScene(raw, stat, info);
+    const players = [chat.slice(0, floor).findLast(r => r.is_user)?.name].filter(Boolean);
+    const localText = value => /<(wechat|phone_module|phchat|sms)\b/i.test(value)
+        ? storyText(value.replace(/<(wechat|phone_module|phchat|sms)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '\n'), marker) : undefined;
+    const options = { info, players, known, localText: localText(String(raw ?? '')) };
+    const previous = recent.findLast(r => r.floor < floor && isStoryReply(chat[r.floor]));
+    if (!info.complete && previous && !chat.slice(previous.floor + 1, floor).some(isStoryReply) && !/转场|场景切换|次日|翌日|第二天|小时后|回忆|电话那头|独自|只剩|离开|离场|走远|走了出去|告别/.test(latest)
+        && /(?:她|他|对方|两人|二人|你们).{0,12}(?:又|仍|还|接着|继续|点头|低头|看着你|望着你|抬头|笑了|回答|开口)/u.test(latest)) {
+        const prev = chat[previous.floor];
+        const priorRaw = prev.swipes?.[prev.swipe_id ?? 0] ?? prev.mes;
+        const oldInfo = sceneInfo(priorRaw);
+        const vars = prev.variables?.[prev.swipe_id ?? 0] ?? prev.variables ?? prev.extra?.variables;
+        const prior = storyScene(priorRaw, vars?.stat_data, oldInfo);
+        const minutes = time => Number(time.split(':')[0]) * 60 + Number(time.split(':')[1]);
+        const elapsed = scene.time && prior.time ? minutes(scene.time) - minutes(prior.time) : 0;
+        if (scene.place && scene.place === prior.place && elapsed >= 0 && elapsed <= 30
+            && (!scene.date || !prior.date || scene.date === prior.date)) {
+            const local = scenePeople(card, previous.text, vars?.stat_data, vars?.delta_data, userName, entries, { info: oldInfo, players, known, localText: localText(priorRaw) });
+            if (local.length === 1 && local[0].source !== '当前角色卡') options.carry = [local[0].name];
+        }
+    }
+    const people = scenePeople(card, latest, stat, delta, userName, entries, options);
+    if (options.carry && people.length > 1) {
+        const i = people.findIndex(p => p.source === '上一楼场景延续');
+        if (i >= 0) people.splice(i, 1);
+    }
+    if (/(?:^|\n)(?:【.{1,16}】|#{1,4} .{1,18})\s*\n[^\n]{1,300}$/u.test(latest))
+        notices.push('末段可能是附录，已保留。可在设置中指定本卡的正文结束标记。');
     const seen = new Set(people.map(person => person.name));
     for (const name of aiPeople) {
         if (people.length >= 32) break;
-        if (seen.has(name) || name === userName || !latest.includes(name)) continue;
+        if (seen.has(name) || players.includes(name) || name === userName || !latest.includes(name)) continue;
         seen.add(name);
         people.push({ name, source: 'AI 补识别', confirmed: false });
     }
     if (!people.length && !assistant) notices = [...notices, '这一楼未识别到在场人物。可用标题栏的「AI 补识别」或手动指定。'];
     const lore = worldbookContext(entries, story, targets, query, assistant);
     const format = (title, value, requestLocal = false) => ({ title, value: value || '', requestLocal });
-    const scene = storyScene(raw, stat);
     const knownNames = [...new Set([...targets, ...people.map(person => person.name)])];
-    const stableNames = new Set(people.slice(0, 12).map(person => person.name));
-    const names = [...new Set([...stableNames, ...knownNames])].slice(0, 16);
+    const stableNames = new Set(people.filter(p => p.confirmed).slice(0, 4).map(person => person.name));
+    const names = [...new Set([...targets, ...stableNames])].slice(0, 8);
     const profileGenders = rosterGenders(entries, new Set([...knownNames, userName]));
     const avatarGenders = Object.fromEntries(knownNames.map(name => [
         name, sceneGender(stat, people.find(person => person.name === name), name)
@@ -387,11 +421,11 @@ export function buildSnapshot({ card, persona, chat, floor, stat, delta, entries
     const sections = [
         format(`角色卡 · ${card?.name || '当前卡'}`, crop(cleanNarrative([card?.description, card?.personality, card?.scenario].filter(Boolean).join('\n')), 2400)),
         format('玩家设定', crop(cleanNarrative(persona), 800)),
-        format('场景状态', [Object.values(scene).filter(Boolean).join(' · '), ...people.map(p => `${p.name}（${p.source}）`)].filter(Boolean).join('\n')),
+        format('场景状态', [Object.values(scene).filter(Boolean).join(' · '), ...people.map(p => p.name)].filter(Boolean).join('\n')),
         ...lore.map(entry => format(`世界书 · ${entry.source} / ${entry.title}`, entry.text, entry.requestLocal)),
         ...story.map(row => format(`第 ${row.floor} 楼 · ${row.speaker}`, row.text)),
         ...names.map(name => format(`人物档案 · ${name}`, characterProfile(stat, people.find(person => person.name === name) ?? { record: stat?.[name] }, name), !stableNames.has(name))),
-        ...(assistant ? relevantOlderStory(chat, floor, recent, query).map(section => ({ ...section, requestLocal: true })) : []),
+        ...(assistant ? relevantOlderStory(chat, floor, recent, query, marker).map(section => ({ ...section, requestLocal: true })) : []),
     ].filter(section => section.value);
     return { people, scene, sections, notices, avatarGenders, playerGender, loreCount: lore.length, storyCount: story.length };
 }

@@ -49,7 +49,7 @@ function chatLine(own, name, text) {
     return line;
 }
 
-export function createAssistant(host, { generation, writable, getAppearance, showAssistantFloating }) {
+export function createAssistant(host, { generation, writable, getAppearance, showAssistantFloating, assistantPage, openSettings }) {
     const stored = load(profileKey, {});
     const legacyProfiles = Object.entries(stored && typeof stored === 'object' ? stored : {});
     const savedGlobal = load(globalProfileKey, null);
@@ -88,7 +88,8 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
     heading.append(mark, name);
     const actions = node('div', 'story-sidecar__toolbar');
     const inventoryButton = button('道具', () => view(activeView === 'items' ? 'chat' : 'items'));
-    const settingsButton = button('设定', () => view(activeView === 'settings' ? 'chat' : 'settings'));
+    const settingsButton = button('设置', () => openSettings(true));
+    settingsButton.setAttribute('aria-haspopup', 'dialog');
     const close = button('收起', hide);
     actions.append(inventoryButton, settingsButton, close);
     header.append(heading, actions);
@@ -96,10 +97,13 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
     transcript.setAttribute('aria-label', '私聊记录');
     const inventory = node('div', 'story-sidecar__assistant-pane');
     inventory.setAttribute('aria-label', '已领取道具');
-    const settings = node('form', 'story-sidecar__assistant-pane story-sidecar__assistant-settings');
+    let editing = false;
+    let dirty = false;
+    let personaEdited = false;
+    const settings = node('div', 'story-sidecar__assistant-pane story-sidecar__assistant-settings');
     const profileName = node('input');
     profileName.maxLength = 24;
-    profileName.required = true;
+    profileName.pattern = '.*\\S.*';
     const sources = node('select', 'story-sidecar__select');
     const persona = node('textarea');
     persona.rows = 6;
@@ -110,7 +114,8 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
         const entry = availableSources.find(item => item.id === sources.value);
         if (!entry) return;
         persona.value = entry.content.slice(0, persona.maxLength);
-        setFeedback('已将条目复制到全局人设，可编辑后保存。');
+        dirty = personaEdited = true;
+        settingsNote.textContent = '已复制到人设，点击完成保存。';
     });
     const iconSize = node('input');
     iconSize.type = 'range';
@@ -135,10 +140,11 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
     const heightField = label('聊天窗高度', windowHeight);
     widthField.append(widthValue);
     heightField.append(heightValue);
-    const save = node('button', 'story-sidecar__button story-sidecar__send', '保存设定');
-    save.type = 'submit';
+    const settingsNote = node('p', 'story-sidecar__meta');
+    settingsNote.setAttribute('role', 'status');
     settings.append(globalNote, label('助手名称', profileName), label('从当前作品世界书导入', sources), importSource,
-        label('全局人设', persona), sizing, widthField, heightField, save);
+        label('全局人设', persona), sizing, widthField, heightField, settingsNote);
+    assistantPage.append(settings);
     const composer = node('div', 'story-sidecar__assistant-composer');
     const input = node('textarea', 'story-sidecar__input');
     input.rows = 2;
@@ -150,7 +156,7 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
     const references = node('details', 'story-sidecar__details story-sidecar__assistant-resources');
     references.append(node('summary', '', '查看本轮资料'));
     references.hidden = true;
-    panel.append(header, transcript, inventory, settings, references, composer, status);
+    panel.append(header, transcript, inventory, references, composer, status);
     root.append(panel, trigger);
     document.documentElement.append(root);
 
@@ -172,7 +178,7 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
             profile = { ...profile, sourceText: found.content.slice(0, 6500) };
             legacyProfile = null;
             saveProfile();
-            if (activeView === 'settings' && !panel.hidden) void loadSettings();
+            if (editing && !dirty) void loadSettings();
         } catch { /* A missing source can still be imported from its original work. */ }
     }
 
@@ -232,22 +238,17 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
         if (!key) return;
         try {
             const list = await host.assistantSources();
-            if (optionsWork !== key || host.workKey() !== key || activeView !== 'settings') return;
+            if (optionsWork !== key || host.workKey() !== key || !editing) return;
             availableSources = list;
             sources.replaceChildren(new Option('选择一个条目', ''),
                 ...list.map(entry => new Option(entry.label, entry.id)));
         } catch {
-            if (activeView === 'settings' && optionsWork === key) setFeedback('暂未读取到世界书，可直接填写人设。');
+            if (editing && optionsWork === key) settingsNote.textContent = '暂未读取到世界书，可直接填写人设。';
         }
     }
 
     function view(next) {
-        if (activeView === 'settings' && next !== 'settings') {
-            applySize(size);
-            layout.preview(layout.size.width, layout.size.height);
-        }
         activeView = next;
-        if (next === 'settings') void loadSettings();
         if (next === 'chat') scrollToEnd = true;
         refresh();
     }
@@ -328,7 +329,7 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
             setFeedback('');
             references.hidden = true;
             references.open = false;
-            if (activeView === 'settings' && !panel.hidden) void loadSettings(false);
+            if (editing) void loadSettings(false);
             void migrateSource(work);
             scrollToEnd = true;
         }
@@ -342,9 +343,7 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
         transcript.hidden = activeView !== 'chat';
         composer.hidden = activeView !== 'chat';
         inventory.hidden = activeView !== 'items';
-        settings.hidden = activeView !== 'settings';
         inventoryButton.setAttribute('aria-pressed', String(activeView === 'items'));
-        settingsButton.setAttribute('aria-pressed', String(activeView === 'settings'));
         input.disabled = !anchor || Boolean(pending);
         input.placeholder = anchor ? `跟${profile.name}说点什么…` : '正文生成后可以在这里私聊';
         send.disabled = !anchor || !writable(anchor) || Boolean(pending) || !input.value.trim();
@@ -447,19 +446,38 @@ export function createAssistant(host, { generation, writable, getAppearance, sho
     windowWidth.addEventListener('input', showDimensions);
     windowHeight.addEventListener('input', showDimensions);
     sources.addEventListener('change', () => { importSource.disabled = !sources.value; });
-    settings.addEventListener('submit', event => {
-        event.preventDefault();
-        if (!profileName.value.trim()) return;
-        profile = { name: profileName.value.trim(), persona: persona.value.trim(), sourceText: '' };
+    assistantPage.addEventListener('prepare', () => {
+        if (editing) return;
+        editing = true;
+        profileName.required = true;
+        void loadSettings();
+    });
+    settings.addEventListener('input', event => {
+        if (event.target !== sources) dirty = true;
+        if (event.target === persona) personaEdited = true;
+    });
+    assistantPage.addEventListener('finish', () => {
+        editing = dirty = personaEdited = profileName.required = false;
+        settingsNote.textContent = '';
+        profileName.value = '';
+        applySize(size);
+        layout.preview(layout.size.width, layout.size.height);
+    });
+    assistantPage.addEventListener('commit', event => {
+        if (!editing || !dirty) return;
+        if (!profileName.value.trim()) { event.preventDefault(); return; }
+        profile = { ...profile, name: profileName.value.trim() };
+        if (personaEdited) profile = { name: profile.name, persona: persona.value.trim(), sourceText: '' };
         legacyProfile = null;
         size = Number(iconSize.value);
         layout.resize(Number(windowWidth.value), Number(windowHeight.value));
         try {
             saveProfile();
             window.localStorage.setItem(iconKey, JSON.stringify(size));
-            setFeedback('全局助手设定已保存。');
-        } catch { setFeedback('浏览器未能保存设定，当前页面仍可用。'); }
-        view('chat');
+        } catch {
+            settingsNote.textContent = '浏览器未能保存设定，当前页面仍可用。';
+            event.preventDefault();
+        }
     });
     panel.addEventListener('keydown', event => {
         if (event.key === 'Escape') { event.stopPropagation(); hide(); }

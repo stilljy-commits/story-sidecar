@@ -194,16 +194,20 @@ export function createHost(window) {
         return storyScene(row?.mes, floorVariables(row, floor).stat);
     }
 
+    function endMarker() {
+        try { return window.localStorage.getItem('story_sidecar_end:' + workKey()) || ''; } catch { return ''; }
+    }
+
     function excerptAt(floor) {
         const row = chat()[floor];
-        return endingExcerpt(row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes);
+        return endingExcerpt(row?.swipes?.[row.swipe_id ?? 0] ?? row?.mes, endMarker());
     }
 
     function recognitionScene(target) {
         if (!same(target)) throw new Error('当前楼层已变化。');
         const rows = chat();
         const row = rows[target.floor];
-        const prose = storyText(row.swipes?.[row.swipe_id ?? 0] ?? row.mes).slice(-12000);
+        const prose = storyText(row.swipes?.[row.swipe_id ?? 0] ?? row.mes, endMarker()).slice(-12000);
         if (!prose) throw new Error('本楼没有可用于识别的正文。');
         const lastPlayer = rows.slice(0, target.floor).findLast(item => item.is_user);
         const playerNames = [...new Set([context()?.name1, lastPlayer?.name]
@@ -211,7 +215,7 @@ export function createHost(window) {
         return { prose, playerNames };
     }
 
-    function addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx) {
+    function databaseTables(snapshot, target, rows, ctx) {
         const database = window.AutoCardUpdaterAPI;
         if (typeof database?.exportTableAsJson !== 'function') return;
         if (target.floor !== latestFloor(rows)) {
@@ -235,13 +239,20 @@ export function createHost(window) {
                 snapshot.notices.push('数据库尚未切换到当前存档，当前使用本楼已有资料。');
                 return;
             }
+            memoryScopes.set(tables, memoryScope);
+            return tables;
+        } catch { snapshot.notices.push('数据库资料暂未读取到，当前使用本楼已有资料。'); }
+    }
+
+    function addDatabaseMemory(snapshot, target, entries, targets, query, rows, tables) {
+        if (!tables) return;
+        try {
             const memory = chronicleMemory({
                 tables, chat: rows, floor: target.floor, entries,
                 targets: targets.length ? targets : snapshot.people.map(person => person.name),
                 query, scene: [snapshot.scene.place, ...excerptAt(target.floor)].filter(Boolean).join('\n'),
             });
             if (memory.length) {
-                memoryScopes.set(tables, memoryScope);
                 snapshot.sections.push(...memory.map(section => ({ ...section, requestLocal: true })));
             }
         } catch {
@@ -315,7 +326,25 @@ export function createHost(window) {
         const cached = thread(target.floor, target.branch)?.aiPeople;
         const aiPeople = Array.isArray(cached) ? cached.filter(name => typeof name === 'string' && name.trim()) : [];
         const rows = chat();
+        const tables = databaseTables({ notices }, target, rows, ctx);
+        const known = new Set();
+        for (const table of Object.values(tables ?? {})) {
+            if (!/人物|角色|NPC|关系|对象/i.test(table?.name) || !Array.isArray(table.content) || !Array.isArray(table.content[0])) continue;
+            const column = table.content[0].findIndex(key => /^(姓名|名字|角色名|人物名|name)$/i.test(String(key).trim()));
+            if (column < 0) continue;
+            for (const row of table.content.slice(1, 501)) {
+                if (typeof row?.[column] === 'string') known.add(row[column].trim());
+            }
+        }
+        const branches = branchKeys(rows);
+        for (let i = target.floor; i >= Math.max(0, target.floor - 4); i--) {
+            if (!branches[i]) continue;
+            for (const turn of thread(i, branches[i])?.turns ?? []) {
+                if (turn.role !== 'user' && turn.speaker) known.add(turn.speaker);
+            }
+        }
         const snapshot = buildSnapshot({
+            known, marker: endMarker(),
             card, persona, chat: rows, floor: target.floor, entries: source ? entries.filter(entry => entry !== source.entry) : entries,
             targets, query, notices, userName: ctx.name1, aiPeople, assistant: options.assistant, ...variables,
         });
@@ -330,7 +359,7 @@ export function createHost(window) {
             }
             if (profile?.name) snapshot.sections.push({ title: `在场助手 · ${profile.name}`, value: storyAssistantPrompt(profile) });
         }
-        addDatabaseMemory(snapshot, target, entries, targets, query, rows, ctx);
+        addDatabaseMemory(snapshot, target, entries, targets, query, rows, tables);
         if (source) {
             snapshot.assistantPersona = String(source.content).slice(0, 10000)
                 .replace(/\{\{user\}\}/gi, String(ctx.name1 || '玩家')).replace(/\{\{char\}\}/gi, String(options.name || '助手'));
@@ -479,7 +508,7 @@ export function createHost(window) {
         }));
     }
 
-    return { context, chat, anchor, same, threads, thread, captureLegacy, rebindEdited, update, workKey, assistantData, updateAssistant, assistantSources,
+    return { context, chat, anchor, same, threads, thread, captureLegacy, rebindEdited, update, workKey, endMarker, assistantData, updateAssistant, assistantSources,
         sceneAt, excerptAt, recognitionScene, read, generate, listModels, testApi, onGeneration, verifyHandoff, endGeneration,
         setAssistantProfile: read => { assistantProfile = read; },
         handoffStatus: () => lastHandoff?.id === scope() ? lastHandoff : null,

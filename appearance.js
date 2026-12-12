@@ -28,7 +28,7 @@ export function createAppearance(root, operations) {
     dialog.setAttribute('aria-labelledby', 'story-sidecar-settings-title');
     const title = document.createElement('h2');
     title.id = 'story-sidecar-settings-title';
-    title.textContent = '场景对话设置';
+    title.textContent = '对话设置';
     const form = document.createElement('form');
     form.method = 'dialog';
     const fields = document.createElement('div');
@@ -37,7 +37,7 @@ export function createAppearance(root, operations) {
     tabs.className = 'story-sidecar__settings-tabs';
     tabs.setAttribute('role', 'group');
     tabs.setAttribute('aria-label', '设置分类');
-    const pages = ['对话与 API', '外观'].map(label => {
+    const pages = ['对话与 API', '外观', '助手'].map(label => {
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.textContent = label;
@@ -51,12 +51,13 @@ export function createAppearance(root, operations) {
         return { toggle, panel };
     });
     function selectPanel(selected) {
+        if (selected === assistantPage) assistantPage.dispatchEvent(new Event('prepare'));
         for (const { toggle, panel } of pages) {
             panel.hidden = panel !== selected;
             toggle.setAttribute('aria-pressed', String(panel === selected));
         }
     }
-    const [conversationPage, displayPage] = pages.map(page => page.panel);
+    const [conversationPage, displayPage, assistantPage] = pages.map(page => page.panel);
     const generation = createGenerationSettings(saved?.generation, operations);
     selectPanel(conversationPage);
 
@@ -77,6 +78,16 @@ export function createAppearance(root, operations) {
     help.textContent = '轻修原意基本保留台词的用词，情境润色会根据人设和现场调整措辞。两种都保留你写的动作，只输入台词时会视情境补一点动作或神态。用于新写的句子。';
     expressionRow.append(expressionLabel, help);
     conversationPage.append(expressionRow, ...generation.sections);
+
+    const boundary = document.createElement('label');
+    boundary.className = 'story-sidecar__setting-expression story-sidecar__assistant-field';
+    const marker = document.createElement('input');
+    marker.type = 'text';
+    marker.maxLength = 120;
+    marker.placeholder = '留空自动判断，例如【属性面板】';
+    boundary.append('本卡正文结束标记（可选）', marker, '填写附录开头的固定文字，点击完成后从该处截断。只影响本插件。');
+    conversationPage.append(boundary);
+    let work;
 
     const rows = typography.map(({ key, label, color }) => {
         const row = document.createElement('div');
@@ -150,7 +161,7 @@ export function createAppearance(root, operations) {
         assistantStatus.textContent = '已恢复默认位置。';
     });
     assistantRow.append(assistantLabel, resetAssistant, assistantStatus);
-    displayPage.append(assistantRow);
+    assistantPage.append(assistantRow);
 
     function apply() {
         percentage.textContent = `${slider.value}%`;
@@ -186,7 +197,11 @@ export function createAppearance(root, operations) {
     reset.className = 'story-sidecar__button';
     reset.textContent = '恢复默认';
     reset.addEventListener('click', () => {
+        const controls = [...assistantPage.querySelectorAll('.story-sidecar__assistant-settings :is(input,select,textarea)')].map(field => [field, field.value]);
+        const savedMarker = marker.value;
         form.reset();
+        marker.value = savedMarker;
+        for (const [field, value] of controls) field.value = value;
         generation.resetProviderStatus();
         apply();
         operations.refreshAssistant();
@@ -205,15 +220,44 @@ export function createAppearance(root, operations) {
         generation.sync();
         persist();
     });
-    form.addEventListener('submit', persist);
+    form.addEventListener('submit', event => {
+        if (work && work === operations.workKey() && marker.value.trim() !== operations.endMarker()) {
+            try {
+                window.localStorage.setItem('story_sidecar_end:' + work, marker.value.trim());
+                operations.reloadScene();
+            } catch { /* Restricted storage. */ }
+        }
+        if (!assistantPage.dispatchEvent(new Event('commit', { cancelable: true }))) {
+            event.preventDefault();
+            selectPanel(assistantPage);
+            return;
+        }
+        persist();
+    });
     form.addEventListener('invalid', event => {
         const group = event.target.closest('details');
         if (group) group.open = true;
         if (conversationPage.contains(event.target)) selectPanel(conversationPage);
         else if (displayPage.contains(event.target)) selectPanel(displayPage);
+        else if (assistantPage.contains(event.target)) selectPanel(assistantPage);
     }, true);
     dialog.append(form);
-    root.append(dialog);
+    const container = document.createElement('div');
+    container.className = 'story-sidecar story-sidecar__settings-host';
+    container.append(dialog);
+    document.body.append(container);
+    function openSettings(assistant = false) {
+        work = operations.workKey();
+        marker.disabled = !work;
+        marker.value = operations.endMarker();
+        selectPanel(assistant ? assistantPage : conversationPage);
+        if (!dialog.open) dialog.showModal();
+        dialog.scrollTop = 0;
+    }
+    dialog.addEventListener('close', () => {
+        assistantPage.dispatchEvent(new Event('finish'));
+        operations.refreshAssistant();
+    });
     apply();
-    return { dialog, defaultStyle: () => mode.value, generation, showAssistantFloating: () => assistantFloating.checked };
+    return { dialog, assistantPage, openSettings, defaultStyle: () => mode.value, generation, showAssistantFloating: () => assistantFloating.checked };
 }

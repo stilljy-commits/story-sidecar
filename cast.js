@@ -32,6 +32,7 @@ const surname = '欧阳|司马|上官|诸葛|司徒|慕容|夏侯|皇甫|公孙|
 const surnamed = new RegExp('^(?:' + surname + ')[\\p{Script=Han}]{1,2}$', 'u');
 const nameInAction = new RegExp('(?:^|[，、”」』])\\s*(?:(?:这时|此时|一旁的|旁边的|面前的|身边的)\\s*)?((?:' + surname + ')[\\p{Script=Han}]{1,2}?)'
     + '(?=' + modifiers + '(?:' + [speech, visible, arrivals, exits].join('|') + '))', 'gu');
+const knownAction = new RegExp('^' + modifiers + '(?:把|将|松开|往[你我他她这那]|端起|放下|抬手|侧过|抬起|挽住|搂住|凑近|挥手|的(?:目光|手指|嘴角|视线|眼神))', 'u');
 const npcSource = '本楼正文中的互动人物';
 
 function text(value) {
@@ -72,6 +73,20 @@ function worldKeys(entry) {
     return (Array.isArray(raw) ? raw : String(raw).split(separators)).filter(key => typeof key === 'string').map(key => key.trim());
 }
 
+// Cache only parsed labels. Edited text naturally misses the cache.
+const labels = new Map();
+function indexedNames(body) {
+    if (labels.has(body)) return labels.get(body);
+    const explicit = text(body.match(nameLabel)?.[1]).replace(/\*\*$/u, '').trim();
+    const extras = [...body.matchAll(aliasLabel)].flatMap(([, names]) => names.split(separators).map(name => name.trim().replace(/[「」“”"']/gu, '')));
+    const value = { explicit, extras };
+    if (body.length < 12000) {
+        if (labels.size >= 512) labels.delete(labels.keys().next().value);
+        labels.set(body, value);
+    }
+    return value;
+}
+
 function fallbackPerson(name, card) {
     if (!knownName.test(name) || excludedNames.test(name)) return false;
     const description = String(card.description || card.personality || '');
@@ -87,14 +102,15 @@ function maskProse(latest) {
         quote => quote[0] + ' '.repeat(quote.length - 2) + quote.at(-1));
 }
 
-export function scenePeople(card, latest, stat, delta, userName, entries = []) {
+export function scenePeople(card, latest, stat, delta, userName, entries = [], options = {}) {
+    const { info = {}, known = [], carry = [], players = [] } = options;
     const candidates = new Map();
     const aliases = new Map();
-    const excluded = new Set([userName, '我', '你', '他', '她', '它', '{{user}}', '他说', '她说']);
-    const current = maskProse(latest);
+    const excluded = new Set([...players, userName, '我', '你', '他', '她', '它', '{{user}}', '他说', '她说']);
+    const current = maskProse(options.localText ?? latest);
     const lower = current.toLowerCase();
     const mentionsName = name => lower.includes(name.toLowerCase());
-    const valid = name => suppliedName.test(name) && !excluded.has(name) && !excludedNames.test(name);
+    const valid = name => typeof name === 'string' && suppliedName.test(name) && !excluded.has(name) && !excludedNames.test(name);
     function add(value, source, record, confirmed = false) {
         const name = text(value);
         if (!valid(name)) return;
@@ -105,13 +121,18 @@ export function scenePeople(card, latest, stat, delta, userName, entries = []) {
         else if (record && typeof record === 'object' && found.record == null) found.record = record;
     }
 
+    for (const name of info.names ?? []) add(name, '本楼场景名单', null, true);
+    for (const name of known) if (valid(name) && mentionsName(name)) add(name, '人物资料与本楼互动');
+    for (const name of carry) add(name, '上一楼场景延续');
     for (const scope of stateScopes(stat)) {
         for (const [key, record] of Object.entries(scope ?? {})) {
             if (rosterKey.test(key)) {
                 for (const [name, data] of rosterRows(record)) add(name, '在场变量 · ' + key, data, presence(data) !== false);
-            } else if (profileKey.test(key)) {
+            } else if (profileKey.test(key) || /^(已出场角色|人际交往|关系网|[男女]?NPC|活跃NPC档案|NPC网络)$/i.test(key)) {
                 for (const [name, data] of rosterRows(record)) {
-                    if (presence(data) !== undefined || (typeof name === 'string' && mentionsName(name))) {
+                    if (/^(已出场角色|人际交往|关系网|[男女]?NPC|活跃NPC档案|NPC网络)$/i.test(key)) {
+                        if (typeof name === 'string' && mentionsName(name)) add(name, '已出场档案与本楼互动', data && typeof data === 'object' && !Array.isArray(data) ? data : null, presence(data?.在场 ?? data?.是否在场 ?? data?.present) === true);
+                    } else if (presence(data) !== undefined || (typeof name === 'string' && mentionsName(name))) {
                         add(name, '本楼正文与人物档案', data, presence(data) === true);
                     }
                 }
@@ -130,8 +151,7 @@ export function scenePeople(card, latest, stat, delta, userName, entries = []) {
     for (const entry of entries) {
         if (entry.enabled === false || entry.disable || !entry.content) continue;
         const body = String(entry.content);
-        const explicit = text(body.match(nameLabel)?.[1]).replace(/\*\*$/u, '').trim();
-        const extras = [...body.matchAll(aliasLabel)].flatMap(([, names]) => names.split(separators).map(name => name.trim().replace(/[「」“”"']/gu, '')));
+        const { explicit, extras } = indexedNames(body);
         if (valid(explicit) && [explicit, ...extras].some(mentionsName)) {
             add(explicit, '本楼正文与世界书姓名');
             for (const alias of extras) {
@@ -155,7 +175,21 @@ export function scenePeople(card, latest, stat, delta, userName, entries = []) {
 
     const cardName = text(card?.name);
     if (valid(cardName) && mentionsName(cardName)) add(cardName, '本楼正文与角色卡');
-    const clauses = current.split(/[。！？!?；;\n]+|\.\s+/u).filter(clause => clause.trim());
+    // Normalize attributed lines before event detection, preserving chronological exits.
+    const signed = new Set();
+    const normalized = current.replace(/(^|\n)[ \t]*[〔【\[]([\p{Script=Han}·a-zA-Z .'-]{2,24})[〕】\]][ \t]*[：:]?[ \t]*([^\n]+)/gu,
+        (line, prefix, label, speech) => {
+            const name = label.trim();
+            if (/^[“「『"]/.test(speech) || !(candidates.has(name) || aliases.has(name) || surnamed.test(name))) return line;
+            return prefix + '〔' + name + '〕「」';
+        }).replace(/(^|[\n。！？])[\t ]*[〔【\[（(]([\p{Script=Han}·a-zA-Z .'-]{2,24})[〕】\]）)][ \t]*[：:]?[ \t]*(?=[“「『"])/gu,
+        (_, prefix, label) => {
+            const name = label.trim();
+            signed.add(aliases.get(name) || name);
+            if (!aliases.get(name)) add(name, '本楼署名对话');
+            return prefix + name + '：';
+        });
+    const clauses = normalized.split(/[。！？!?；;\n]+|\.\s+/u).filter(clause => clause.trim());
     for (const clause of clauses) {
         for (const [, label] of clause.matchAll(namedCue)) {
             const name = label.replace(/(?:低声|轻声|小声|开口|接着|又)?(?:[说问答]道|说|问|开口)$/u, '');
@@ -183,17 +217,23 @@ export function scenePeople(card, latest, stat, delta, userName, entries = []) {
                 const name = aliases.get(spelling) || spelling;
                 const after = clause.slice(match.index + match[0].length).trimStart();
                 if (/^[\p{Script=Latin}]/u.test(spelling) && (/[a-z]$/iu.test(before) || /^[a-z]/iu.test(after))) continue;
-                if (remoteBefore.test(before)) {
+                if (remoteBefore.test(before) || /(?:电话|微信|视频|语音|短信|回忆|梦中)[里中那头]*[，：:]?\s*$/u.test(before)) {
                     latestEvents.set(name, 'remote');
                     continue;
                 }
                 const subject = subjectLead.test(before) || (candidates.get(name)?.source === npcSource && npcLead.test(before));
-                if (!subject || recalled.test(before)) continue;
+                if (recalled.test(before)) continue;
+                if (!subject) {
+                    if (/(?:你|我)(?:轻轻|伸手|走过去)?(?:拉住|牵住|拍了拍|抱住|递给|扶住)$|(?:坐|站)在(?:你|我)(?:对面|身边|面前|旁边)的$/u.test(before)
+                        && !/^(?:的(?:照片|画像|电话|消息)|发来)/u.test(after)) latestEvents.set(name, 'active');
+                    continue;
+                }
                 if (leaves.test(after) || leavesAfter.test(after)) latestEvents.set(name, 'exit');
                 else if (remote.test(after) || (messageOnly.test(after) && !latestEvents.has(name) && !candidates.get(name)?.confirmed)) {
                     latestEvents.set(name, 'remote');
                 }
-                else if (cameBack.test(after) || /^[：:]\s*[“「『"]/u.test(after) || startsAction.test(after)) {
+                else if (cameBack.test(after) || /^[：:]\s*[“「『"]/u.test(after) || startsAction.test(after)
+                    || (candidates.get(name)?.source !== npcSource && knownAction.test(after))) {
                     latestEvents.set(name, cameBack.test(after) ? 'arrives' : 'active');
                     acting.add(name);
                 }
@@ -207,10 +247,16 @@ export function scenePeople(card, latest, stat, delta, userName, entries = []) {
     const present = candidate => {
         const event = latestEvents.get(candidate.name);
         if (event === 'exit' || event === 'remote' || (presence(candidate.record) === false && event !== 'arrives')) return false;
-        return candidate.confirmed || event === 'active' || event === 'arrives';
+        if (info.complete && !info.names.some(n => (aliases.get(n) || n) === candidate.name) && event !== 'arrives') return false;
+        return candidate.confirmed || event === 'active' || event === 'arrives'
+            || (!info.complete && carry.includes(candidate.name) && !event);
     };
     const people = [...candidates.values()].filter(present).sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
-    if (!people.length && !latestEvents.has(cardName) && presence(candidates.get(cardName)?.record) !== false && fallbackPerson(cardName, card ?? {})) {
+    for (const person of people) {
+        if (signed.has(person.name)) person.source = info.names?.includes(person.name) ? '场景名单、署名对话' : '本楼署名对话';
+        else if (person.source === '上一楼场景延续' && latestEvents.has(person.name)) person.source = '本楼现场互动';
+    }
+    if (!info.complete && !excluded.has(cardName) && !/(?:电话那头|回忆起|梦见|发来消息|独自一人)/.test(current) && !(options.localText !== undefined && !mentionsName(cardName)) && !people.length && !latestEvents.has(cardName) && presence(candidates.get(cardName)?.record) !== false && fallbackPerson(cardName, card ?? {})) {
         people.push({ name: cardName, source: '当前角色卡', confirmed: false });
     }
     return people.filter(person => person.source !== npcSource || /^[男女]/u.test(person.name)

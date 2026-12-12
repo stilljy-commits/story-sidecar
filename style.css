@@ -701,3 +701,25 @@
     .story-sidecar__button.story-sidecar__entry { transition: none; }
     .story-sidecar__waiting > span { animation: none; }
 }
+
+.story-sidecar.story-sidecar__settings-host { display: contents; }
+.story-sidecar__settings-host .story-sidecar__settings { --sidecar-text-color: #171717; text-shadow: none; }
+.story-sidecar__settings-panel, .story-sidecar__assistant-settings { min-width: 0; }
+.story-sidecar__assistant-settings { border: 1px solid #dfe5df; border-radius: .7rem; overflow: visible; }
+.story-sidecar__assistant-settings textarea { min-height: 9rem; resize: vertical; }
+.story-sidecar__settings-tabs .story-sidecar__button { flex: 1 0 auto; padding-inline: .3rem; }
+.story-sidecar__collapsible { cursor: pointer; }
+.story-sidecar.story-sidecar__assistant .story-sidecar__assistant-window,
+.story-sidecar.story-sidecar__assistant .story-sidecar__assistant-window * {
+    text-shadow: none !important;
+    -webkit-text-stroke-width: 0 !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    text-rendering: auto;
+    font-family: system-ui, "Microsoft YaHei", sans-serif;
+}
+.story-sidecar.story-sidecar__assistant .story-sidecar__assistant-window :is(.story-sidecar__transcript, .story-sidecar__turn, .story-sidecar__bubble, .story-sidecar__input) {
+    transform: none !important;
+    scale: none !important;
+    opacity: 1 !important;
+}

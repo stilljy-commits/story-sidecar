@@ -15,8 +15,9 @@ const panelBody = document.createElement('div');
 panelBody.className = 'story-sidecar__body';
 root.append(panelBody);
 let assistant;
-const { dialog: appearance, defaultStyle, generation, showAssistantFloating } = createAppearance(root, {
+const { openSettings, assistantPage, defaultStyle, generation, showAssistantFloating } = createAppearance(root, {
     ...host, testScene,
+    reloadScene: () => { if (state.target) void inspect(); },
     refreshAssistant: () => assistant?.refresh(),
     resetAssistantPosition: () => assistant?.resetPosition(),
 });
@@ -473,6 +474,11 @@ function renderContext() {
         inspector.append(element('p', 'story-sidecar__meta', usageLabel(state.lastUsage.usage)));
     }
     const previous = new Set(Array.from(panelBody.querySelectorAll('.story-sidecar__inspector details[open]'), item => item.dataset.section));
+    if (snapshot.people.length) {
+        const evidence = details('在场人物识别依据');
+        for (const person of snapshot.people) evidence.append(element('p', 'story-sidecar__meta', person.name + ' · ' + person.source));
+        inspector.append(evidence);
+    }
     for (const text of snapshot.notices) inspector.append(element('p', 'story-sidecar__meta', text));
     for (const [i, section] of snapshot.sections.entries()) {
         const item = details(section.title);
@@ -543,7 +549,7 @@ function render() {
     contextButton.classList.add('story-sidecar__context-toggle');
     contextButton.setAttribute('aria-expanded', String(state.showContext));
     contextButton.setAttribute('aria-controls', 'story-sidecar-context');
-    const settings = button('设置', () => appearance.showModal());
+    const settings = button('设置', () => openSettings());
     settings.setAttribute('aria-haspopup', 'dialog');
     const assistantButton = button('助手', event => assistant?.open(event.currentTarget));
     assistantButton.setAttribute('aria-controls', 'story-sidecar-assistant');
@@ -554,6 +560,18 @@ function render() {
         button(aiLoading ? 'AI 识别中…' : 'AI 补识别', () => void inspect('ai'), loadDisabled));
     toolbar.append(assistantButton, settings, close);
     header.append(toolbar);
+    if (!close.disabled) {
+        heading.tabIndex = 0;
+        heading.setAttribute('role', 'button');
+        heading.title = '收起场景对话';
+        header.classList.add('story-sidecar__collapsible');
+        header.addEventListener('click', event => {
+            if (!event.target.closest('button, a, input, select, textarea') && !window.getSelection()?.toString()) close.click();
+        });
+        heading.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); close.click(); }
+        });
+    }
     const transcript = element('div', 'story-sidecar__transcript');
     transcript.setAttribute('aria-label', '对话记录');
     transcript.dataset.anchor = JSON.stringify([target.id, target.key]);
@@ -643,7 +661,6 @@ function refresh() {
     const hasTurns = floor => Boolean(branches[floor] && host.thread(floor, branches[floor])?.turns?.length);
     const managed = window.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.() === true;
     if (!host.same(state.target)) state.target = null;
-    if (!state.target && appearance.open) appearance.close();
     for (const entry of chatNode.querySelectorAll('.story-sidecar__entry')) {
         const floor = Number(entry.dataset.floor);
         if (managed || floor === state.target?.floor || (floor !== last && !hasTurns(floor))) entry.remove();
@@ -754,7 +771,7 @@ function init(attempt = 0) {
     }
     bound = true;
     assistant = createAssistant(host, {
-        generation, getAppearance: () => root.style, showAssistantFloating,
+        generation, assistantPage, openSettings, getAppearance: () => root.style, showAssistantFloating,
         writable: target => !state.pending && state.inspection?.kind !== 'ai' && !host.isSideRequest() && writable(target),
     });
     host.setAssistantProfile(assistant.profile);
